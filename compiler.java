@@ -34,26 +34,34 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import javax.swing.BorderFactory;
+import javax.swing.Box;
+import javax.swing.BoxLayout;
 import javax.swing.JButton;
 import javax.swing.JCheckBox;
 import javax.swing.JComboBox;
 import javax.swing.JDialog;
 import javax.swing.JFileChooser;
+import javax.swing.JFrame;
 import javax.swing.JLabel;
 import javax.swing.JOptionPane;
 import javax.swing.JPanel;
 import javax.swing.JPasswordField;
 import javax.swing.JProgressBar;
 import javax.swing.JScrollPane;
+import javax.swing.JTextArea;
 import javax.swing.JTextField;
 import javax.swing.SwingUtilities;
 import javax.swing.SwingWorker;
 import javax.swing.filechooser.FileNameExtensionFilter;
 import java.awt.BorderLayout;
+import java.awt.Color;
+import java.awt.Component;
 import java.awt.FlowLayout;
 import java.awt.Frame;
 import java.awt.GridLayout;
 import java.awt.GraphicsEnvironment;
+import java.awt.event.FocusAdapter;
+import java.awt.event.FocusEvent;
 import java.awt.event.WindowAdapter;
 import java.awt.event.WindowEvent;
 
@@ -85,7 +93,7 @@ import com.sun.source.util.Trees;
  * Активировать первый выпуск версии 1.0:   java compiler
  */
 public class compiler {
-    private static final String VERSION = "4.18.1";
+    private static final String VERSION = "4.19.3";
     private static final Path ANALYZER_RESULTS = Paths.get("compiler-analyzer-results.txt");
     private static final Path DEBUG_RESULTS = Paths.get("compiler-debug-results.txt");
     private static final Path SESSION_HISTORY = Paths.get(System.getProperty("user.home"),
@@ -244,13 +252,7 @@ public class compiler {
         }
         if ("ai".equals(command)) {
             if (args.length == 1) {
-                if (scanner != null) {
-                    runDukeAiChat(scanner);
-                } else {
-                    try (Scanner input = new Scanner(System.in)) {
-                        runDukeAiChat(input);
-                    }
-                }
+                openDukeAiChat();
                 return 0;
             }
             return runDukeAiQuestion(args);
@@ -907,7 +909,7 @@ public class compiler {
         System.out.println("Добро пожаловать в компилятор Java Compiler Scripts Manager. Ознакомьтесь как использавать этот компилятор");
         System.out.println("Использование:");
         System.out.println("  java compiler                         интерактивный режим");
-        System.out.println("  java compiler ai                      Duke AI Assistant, интерактивный чат");
+        System.out.println("  java compiler ai                      открыть чат Duke AI Assistant");
         System.out.println("  java compiler ai <вопрос>             задать вопрос локальной модели");
         System.out.println("  java compiler ai fix <файл.java>      получить советы по исправлению ошибок");
         System.out.println("  java compiler check <файл.java>       проверить синтаксис и показать диагностику");
@@ -942,38 +944,18 @@ public class compiler {
         System.out.println("Привет, мы команда Java Compiler. И мы хотим чтобы наш компилятор стал полезным и профессиональным для удобства с работой Java. Если вы хотите нам помочь, оставьте нам комментарий к нашему исходному коду GitHub. Спасибо!");
     }
 
-    private static void runDukeAiChat(Scanner scanner) throws IOException {
-        List<AssistantMessage> conversation = new ArrayList<>();
-        conversation.add(new AssistantMessage("system",
-                "Ты — Duke AI Assistant, помощник по Java, компиляции и исправлению ошибок. Ещё ты можешь улучшать код, рефакторить и оптимизировать. Давай советы и рекомендации по улучшению кода, исправлению ошибок и оптимизации. "
-                        + "Отвечай по-русски, объясняй причины ошибок и предлагай безопасные исправления. "
-                        + "Не утверждай, что изменил файлы: только предлагай изменения."));
-        conversation.add(new AssistantMessage("assistant", "Привет! Чем я могу помочь?"));
-
-        System.out.println("Duke AI Assistant - ИИ-помощник по компиляции Java");
-        System.out.println("Привет! Чем я могу помочь?");
-        System.out.println("Введите /exit для завершения чата.");
-        while (true) {
-            System.out.print("Вы: ");
-            if (!scanner.hasNextLine()) {
-                return;
-            }
-            String prompt = scanner.nextLine().trim();
-            if (prompt.isEmpty()) {
-                continue;
-            }
-            if ("/exit".equalsIgnoreCase(prompt) || "exit".equalsIgnoreCase(prompt)) {
-                return;
-            }
-            conversation.add(new AssistantMessage("user", prompt));
-            try {
-                String response = requestDukeAi(conversation);
-                conversation.add(new AssistantMessage("assistant", response));
-                System.out.println("Duke AI Assistant: " + response);
-            } catch (IOException e) {
-                conversation.remove(conversation.size() - 1);
-                System.out.println("Не удалось получить ответ Duke AI Assistant: " + e.getMessage());
-            }
+    private static void openDukeAiChat() {
+        if (GraphicsEnvironment.isHeadless()) {
+            throw new IllegalArgumentException("Чат Duke AI Assistant нельзя открыть в безоконной среде.");
+        }
+        try {
+            SwingUtilities.invokeAndWait(DukeAiChatWindow::showWindow);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalArgumentException("Открытие чата Duke AI Assistant было прервано.", e);
+        } catch (InvocationTargetException e) {
+            throw new IllegalArgumentException("Не удалось открыть чат Duke AI Assistant: "
+                    + e.getCause().getMessage(), e.getCause());
         }
     }
 
@@ -1179,6 +1161,263 @@ public class compiler {
             }
         }
         throw new IOException("Ollama вернула незавершенную JSON-строку.");
+    }
+
+    private static final class DukeAiChatWindow {
+        private static final String SYSTEM_PROMPT =
+                "Ты — Duke AI Assistant, помощник по Java, компиляции и исправлению ошибок. "
+                        + "Ещё ты можешь улучшать код, рефакторить и оптимизировать. Давай советы и рекомендации "
+                        + "по улучшению кода, исправлению ошибок и оптимизации. "
+                        + "Отвечай по-русски, объясняй причины ошибок и предлагай безопасные исправления. "
+                        + "Не утверждай, что изменил файлы: только предлагай изменения.";
+
+        private final JFrame frame = new JFrame("Duke AI Assistant");
+        private final JPanel conversationPanel = new JPanel(new BorderLayout());
+        private final JTextArea transcript = new JTextArea();
+        private final JTextField input = new JTextField("Задайте вопрос");
+        private final JLabel attachmentsLabel = new JLabel(" ");
+        private final JButton attachButton = new JButton("\uD83D\uDCCE");
+        private final JButton sendButton = new JButton("\u27A4");
+        private final List<Path> selectedFiles = new ArrayList<>();
+        private final List<AssistantMessage> conversation = new ArrayList<>();
+        private final Color inputTextColor = input.getForeground();
+        private boolean showingPlaceholder = true;
+        private boolean transcriptVisible;
+
+        private DukeAiChatWindow() {
+            conversation.add(new AssistantMessage("system", SYSTEM_PROMPT));
+            frame.setDefaultCloseOperation(JFrame.DISPOSE_ON_CLOSE);
+            frame.setMinimumSize(new java.awt.Dimension(560, 440));
+            frame.setSize(760, 600);
+            frame.setLocationRelativeTo(null);
+
+            conversationPanel.setBorder(BorderFactory.createEmptyBorder(24, 28, 16, 28));
+            conversationPanel.add(createWelcomePanel(), BorderLayout.CENTER);
+            frame.add(conversationPanel, BorderLayout.CENTER);
+            frame.add(createComposer(), BorderLayout.SOUTH);
+        }
+
+        private static void showWindow() {
+            new DukeAiChatWindow().frame.setVisible(true);
+        }
+
+        private JPanel createWelcomePanel() {
+            JPanel welcome = new JPanel();
+            welcome.setLayout(new BoxLayout(welcome, BoxLayout.Y_AXIS));
+            welcome.add(Box.createVerticalGlue());
+
+            JLabel title = new JLabel("Привет! Чем я могу помочь?");
+            title.setFont(title.getFont().deriveFont(24.0f));
+            title.setAlignmentX(Component.CENTER_ALIGNMENT);
+            welcome.add(title);
+            welcome.add(Box.createVerticalStrut(12));
+
+            JLabel subtitle = new JLabel("<html><div style='text-align:center; width:560px;'>"
+                    + "Для начала чата, напишите любой вопрос. Помните: Duke AI Assistant может допускать ошибки, "
+                    + "рекомендуем проверять его ответы</div></html>");
+            subtitle.setAlignmentX(Component.CENTER_ALIGNMENT);
+            welcome.add(subtitle);
+            welcome.add(Box.createVerticalGlue());
+            return welcome;
+        }
+
+        private JPanel createComposer() {
+            JPanel composer = new JPanel(new BorderLayout(8, 8));
+            composer.setBorder(BorderFactory.createCompoundBorder(
+                    BorderFactory.createMatteBorder(1, 0, 0, 0, new Color(220, 220, 220)),
+                    BorderFactory.createEmptyBorder(10, 16, 12, 16)));
+
+            JPanel attachmentRow = new JPanel(new BorderLayout());
+            attachmentRow.add(attachmentsLabel, BorderLayout.CENTER);
+            composer.add(attachmentRow, BorderLayout.NORTH);
+
+            input.setToolTipText("Задайте вопрос");
+            input.setForeground(Color.GRAY);
+            input.addActionListener(event -> sendMessage());
+            input.addFocusListener(new FocusAdapter() {
+                @Override
+                public void focusGained(FocusEvent event) {
+                    if (showingPlaceholder) {
+                        input.setText("");
+                        input.setForeground(inputTextColor);
+                        showingPlaceholder = false;
+                    }
+                }
+
+                @Override
+                public void focusLost(FocusEvent event) {
+                    restorePlaceholder();
+                }
+            });
+            composer.add(input, BorderLayout.CENTER);
+
+            attachButton.setToolTipText("Прикрепить файлы");
+            attachButton.getAccessibleContext().setAccessibleName("Прикрепить файлы");
+            attachButton.addActionListener(event -> chooseFiles());
+            sendButton.setToolTipText("Отправить");
+            sendButton.getAccessibleContext().setAccessibleName("Отправить");
+            sendButton.addActionListener(event -> sendMessage());
+
+            JPanel actions = new JPanel(new BorderLayout());
+            actions.add(attachButton, BorderLayout.WEST);
+            actions.add(sendButton, BorderLayout.EAST);
+            composer.add(actions, BorderLayout.SOUTH);
+            return composer;
+        }
+
+        private void chooseFiles() {
+            JFileChooser chooser = new JFileChooser();
+            chooser.setDialogTitle("Выберите файлы для Duke AI Assistant");
+            chooser.setMultiSelectionEnabled(true);
+            if (chooser.showOpenDialog(frame) == JFileChooser.APPROVE_OPTION) {
+                for (java.io.File file : chooser.getSelectedFiles()) {
+                    Path path = file.toPath();
+                    if (!selectedFiles.contains(path)) {
+                        selectedFiles.add(path);
+                    }
+                }
+                updateAttachmentsLabel();
+            }
+        }
+
+        private void sendMessage() {
+            String question = showingPlaceholder ? "" : input.getText().trim();
+            if (question.isEmpty() && selectedFiles.isEmpty()) {
+                return;
+            }
+
+            List<Path> filesForRequest = new ArrayList<>(selectedFiles);
+            StringBuilder visibleMessage = new StringBuilder(question);
+            if (!filesForRequest.isEmpty()) {
+                if (visibleMessage.length() > 0) {
+                    visibleMessage.append('\n');
+                }
+                visibleMessage.append("Файлы: ");
+                for (int i = 0; i < filesForRequest.size(); i++) {
+                    if (i > 0) {
+                        visibleMessage.append(", ");
+                    }
+                    visibleMessage.append(filesForRequest.get(i).getFileName());
+                }
+            }
+
+            showTranscript();
+            appendTranscript("Вы: " + visibleMessage + "\n\n");
+            input.setText("");
+            restorePlaceholder();
+            setControlsEnabled(false);
+
+            List<AssistantMessage> priorMessages = new ArrayList<>(conversation);
+            SwingWorker<DukeAiReply, Void> worker = new SwingWorker<DukeAiReply, Void>() {
+                @Override
+                protected DukeAiReply doInBackground() throws Exception {
+                    String prompt = buildPrompt(question, filesForRequest);
+                    List<AssistantMessage> requestMessages = new ArrayList<>(priorMessages);
+                    requestMessages.add(new AssistantMessage("user", prompt));
+                    return new DukeAiReply(prompt, requestDukeAi(requestMessages));
+                }
+
+                @Override
+                protected void done() {
+                    try {
+                        DukeAiReply reply = get();
+                        conversation.add(new AssistantMessage("user", reply.prompt));
+                        conversation.add(new AssistantMessage("assistant", reply.response));
+                        appendTranscript("Duke AI Assistant: " + reply.response + "\n\n");
+                        selectedFiles.clear();
+                        updateAttachmentsLabel();
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        appendTranscript("Не удалось получить ответ Duke AI Assistant: ожидание было прервано.\n\n");
+                    } catch (java.util.concurrent.ExecutionException e) {
+                        Throwable cause = e.getCause();
+                        String message = cause == null ? e.getMessage() : cause.getMessage();
+                        appendTranscript("Не удалось получить ответ Duke AI Assistant: "
+                                + (message == null ? "неизвестная ошибка." : message) + "\n\n");
+                    } finally {
+                        setControlsEnabled(true);
+                        restorePlaceholder();
+                        input.requestFocusInWindow();
+                    }
+                }
+            };
+            worker.execute();
+        }
+
+        private String buildPrompt(String question, List<Path> files) throws IOException {
+            StringBuilder prompt = new StringBuilder(question);
+            for (Path file : files) {
+                String contents = new String(Files.readAllBytes(file), StandardCharsets.UTF_8);
+                prompt.append("\n\nПрикрепленный файл: ").append(file)
+                        .append("\nСодержимое файла:\n```\n")
+                        .append(contents).append("\n```");
+            }
+            return prompt.toString();
+        }
+
+        private void showTranscript() {
+            if (transcriptVisible) {
+                return;
+            }
+            transcript.setEditable(false);
+            transcript.setLineWrap(true);
+            transcript.setWrapStyleWord(true);
+            transcript.setBorder(BorderFactory.createEmptyBorder(8, 8, 8, 8));
+            JScrollPane scrollPane = new JScrollPane(transcript);
+            conversationPanel.removeAll();
+            conversationPanel.add(scrollPane, BorderLayout.CENTER);
+            conversationPanel.revalidate();
+            conversationPanel.repaint();
+            transcriptVisible = true;
+        }
+
+        private void appendTranscript(String message) {
+            transcript.append(message);
+            transcript.setCaretPosition(transcript.getDocument().getLength());
+        }
+
+        private void setControlsEnabled(boolean enabled) {
+            input.setEnabled(enabled);
+            attachButton.setEnabled(enabled);
+            sendButton.setEnabled(enabled);
+        }
+
+        private void updateAttachmentsLabel() {
+            if (selectedFiles.isEmpty()) {
+                attachmentsLabel.setText(" ");
+                return;
+            }
+            StringBuilder names = new StringBuilder("Прикреплено: ");
+            for (int i = 0; i < selectedFiles.size(); i++) {
+                if (i > 0) {
+                    names.append(", ");
+                }
+                names.append(selectedFiles.get(i).getFileName());
+            }
+            attachmentsLabel.setText(names.toString());
+        }
+
+        private void restorePlaceholder() {
+            if (!input.hasFocus() && input.getText().isEmpty()) {
+                input.setText("Задайте вопрос");
+                input.setForeground(Color.GRAY);
+                showingPlaceholder = true;
+            } else if (input.hasFocus() && showingPlaceholder) {
+                input.setText("");
+                input.setForeground(inputTextColor);
+                showingPlaceholder = false;
+            }
+        }
+    }
+
+    private static final class DukeAiReply {
+        private final String prompt;
+        private final String response;
+
+        private DukeAiReply(String prompt, String response) {
+            this.prompt = prompt;
+            this.response = response;
+        }
     }
 
     private static final class AssistantMessage {
