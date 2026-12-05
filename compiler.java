@@ -1,6 +1,9 @@
 package JavaCompilerScriptsManager;
 import java.io.IOException;
+import java.lang.reflect.InvocationTargetException;
 import java.net.URI;
+import java.net.URL;
+import java.net.URLClassLoader;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
@@ -10,6 +13,10 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
+import java.sql.Connection;
+import java.sql.Driver;
+import java.sql.DriverManager;
+import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
@@ -19,10 +26,36 @@ import java.util.Arrays;
 import java.util.Base64;
 import java.util.List;
 import java.util.Locale;
+import java.util.Properties;
 import java.util.Scanner;
+import java.util.ServiceLoader;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+
+import javax.swing.BorderFactory;
+import javax.swing.JButton;
+import javax.swing.JCheckBox;
+import javax.swing.JComboBox;
+import javax.swing.JDialog;
+import javax.swing.JFileChooser;
+import javax.swing.JLabel;
+import javax.swing.JOptionPane;
+import javax.swing.JPanel;
+import javax.swing.JPasswordField;
+import javax.swing.JProgressBar;
+import javax.swing.JScrollPane;
+import javax.swing.JTextField;
+import javax.swing.SwingUtilities;
+import javax.swing.SwingWorker;
+import javax.swing.filechooser.FileNameExtensionFilter;
+import java.awt.BorderLayout;
+import java.awt.FlowLayout;
+import java.awt.Frame;
+import java.awt.GridLayout;
+import java.awt.GraphicsEnvironment;
+import java.awt.event.WindowAdapter;
+import java.awt.event.WindowEvent;
 
 import javax.lang.model.element.Element;
 import javax.lang.model.element.ElementKind;
@@ -46,13 +79,13 @@ import com.sun.source.util.TreeScanner;
 import com.sun.source.util.Trees;
 
 /**
- * A small Java source compiler and diagnostics tool.
+ * Как активировать компилятор Java Compiler Scripts Manager:
  *
- * Build with: javac compiler.java
- * Run with:   java compiler
+ * Активировать последнюю версию: javac compiler.java
+ * Активировать первый выпуск версии 1.0:   java compiler
  */
 public class compiler {
-    private static final String VERSION = "3.17.0";
+    private static final String VERSION = "4.18.1";
     private static final Path ANALYZER_RESULTS = Paths.get("compiler-analyzer-results.txt");
     private static final Path DEBUG_RESULTS = Paths.get("compiler-debug-results.txt");
     private static final Path SESSION_HISTORY = Paths.get(System.getProperty("user.home"),
@@ -60,6 +93,8 @@ public class compiler {
     private static final DateTimeFormatter SESSION_DATE_FORMAT =
             DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss").withZone(ZoneId.systemDefault());
     private static boolean connected = true;
+    private static volatile Connection databaseConnection;
+    private static URLClassLoader databaseDriverLoader;
 
     public static void main(String[] args) {
         if (args.length == 0) {
@@ -198,6 +233,10 @@ public class compiler {
     }
 
     private static int runCommand(String[] args, Scanner scanner) throws IOException {
+        if (args.length >= 4 && "java".equalsIgnoreCase(args[0])
+                && "compiler".equalsIgnoreCase(args[1])) {
+            args = Arrays.copyOfRange(args, 2, args.length);
+        }
         String command = args[0].toLowerCase(Locale.ROOT);
         if ("help".equals(command) || "--help".equals(command) || "-h".equals(command)) {
             printHelp();
@@ -215,6 +254,24 @@ public class compiler {
                 return 0;
             }
             return runDukeAiQuestion(args);
+        }
+        if ("connection".equals(command)) {
+            if (args.length != 2 || !"database".equalsIgnoreCase(args[1])) {
+                throw new IllegalArgumentException("использование: java compiler connection database");
+            }
+            if (GraphicsEnvironment.isHeadless()) {
+                throw new IllegalArgumentException("Окно подключения нельзя открыть в безоконной среде.");
+            }
+            try {
+                SwingUtilities.invokeAndWait(DatabaseConnectionDialog::showDialog);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IllegalArgumentException("Открытие окна подключения было прервано.", e);
+            } catch (InvocationTargetException e) {
+                throw new IllegalArgumentException("Не удалось открыть окно подключения: "
+                        + e.getCause().getMessage(), e.getCause());
+            }
+            return 0;
         }
         if ("connect".equals(command)) {
             connected = true;
@@ -520,11 +577,10 @@ public class compiler {
         try {
             process = new ProcessBuilder(command).inheritIO().start();
         } catch (IOException e) {
-            String report = """
-                    Debug не запущен: не удалось запустить Java-процесс.
-                    Причина: %s
-                    Совет: проверьте наличие JDK/JRE, доступность java и корректность собранного класса.
-                    """.formatted(e.getMessage());
+            String report = "Debug не запущен: не удалось запустить Java-процесс.\n"
+                    + "Причина: " + e.getMessage() + "\n"
+                    + "Совет: проверьте наличие JDK/JRE, доступность java "
+                    + "и корректность собранного класса.\n";
             Files.write(DEBUG_RESULTS, report.getBytes(StandardCharsets.UTF_8));
             System.err.print(report);
             return 1;
@@ -788,44 +844,42 @@ public class compiler {
 
     private static String recommendation(String message) {
         String lower = message.toLowerCase(Locale.ROOT);
-        return switch (lower) {
-            case String text when text.contains("cannot find symbol") ->
-                    "Проверьте написание имени, объявление переменной/метода и необходимые import.";
-            case String text when text.contains("';' expected") ->
-                    "Добавьте точку с запятой в указанном месте или проверьте предыдущую строку.";
-            case String text when text.contains("')' expected") || text.contains("'}' expected")
-                    || text.contains("']' expected") ->
-                    "Добавьте пропущенную закрывающую скобку и проверьте парность скобок в этом выражении.";
-            case String text when text.contains("reached end of file while parsing") ->
-                    "Проверьте парные фигурные скобки и завершенность последнего выражения.";
-            case String text when text.contains("illegal start") || text.contains("not a statement") ->
-                    "Проверьте синтаксис в этой и предыдущей строках: часто причина — лишний или пропущенный знак.";
-            case String text when text.contains("incompatible types") ->
-                    "Сверьте типы присваивания и возвращаемого значения; при необходимости выполните явное преобразование.";
-            case String text when text.contains("does not exist") ->
-                    "Проверьте имя пакета или класса, import и наличие зависимости в classpath.";
-            case String text when text.contains("no suitable method") || text.contains("cannot be applied") ->
-                    "Сверьте количество и типы аргументов с объявлением метода и доступными перегрузками.";
-            case String text when text.contains("has private access") || text.contains("is not public") ->
-                    "Проверьте модификатор доступа и используйте доступный публичный API.";
-            case String text when text.contains("unreported exception") ->
-                    "Обработайте исключение блоком try/catch либо добавьте его в объявление throws.";
-            case String text when text.contains("duplicate class") ->
-                    "Проверьте имя класса и package: в одном пакете не должно быть повторных объявлений этого класса.";
-            case String text when text.contains("should be declared in a file named") ->
-                    "Переименуйте файл так, чтобы его имя совпадало с именем public-класса.";
-            case String text when text.contains("cannot find class file") ->
-                    "Проверьте classpath и убедитесь, что необходимые классы собраны и доступны компилятору.";
-            case String text when text.contains("is never used") || text.contains("is not used") ->
-                    "Удалите неиспользуемое объявление либо используйте его по назначению.";
-            case String text when text.contains("might not have been initialized") ->
-                    "Присвойте переменной значение при объявлении или во всех ветвях до ее использования.";
-            case String text when text.contains("deprecated") ->
-                    "Замените устаревший API на рекомендованный аналог из документации Java.";
-            case String text when text.contains("unchecked") || text.contains("unsafe operations") ->
-                    "Проверьте параметры типов и добавьте корректную типизацию вместо raw types.";
-            default -> "";
-        };
+        if (lower.contains("cannot find symbol")) {
+            return "Проверьте написание имени, объявление переменной/метода и необходимые import.";
+        } else if (lower.contains("';' expected")) {
+            return "Добавьте точку с запятой в указанном месте или проверьте предыдущую строку.";
+        } else if (lower.contains("')' expected") || lower.contains("'}' expected")) {
+            return "Добавьте пропущенную закрывающую скобку и проверьте парность скобок в этом выражении.";
+        } else if (lower.contains("reached end of file while parsing")) {
+            return "Проверьте парные фигурные скобки и завершенность последнего выражения.";
+        } else if (lower.contains("illegal start") || lower.contains("not a statement")) {
+            return "Проверьте синтаксис в этой и предыдущей строках: часто причина — лишний или пропущенный знак.";
+        } else if (lower.contains("incompatible types")) {
+            return "Сверьте типы присваивания и возвращаемого значения; при необходимости выполните явное преобразование.";
+        } else if (lower.contains("does not exist")) {
+            return "Проверьте имя пакета или класса, import и наличие зависимости в classpath.";
+        } else if (lower.contains("no suitable method") || lower.contains("cannot be applied")) {
+            return "Сверьте количество и типы аргументов с объявлением метода и доступными перегрузками.";
+        } else if (lower.contains("has private access") || lower.contains("is not public")) {
+            return "Проверьте модификатор доступа и используйте доступный публичный API.";
+        } else if (lower.contains("unreported exception")) {
+            return "Обработайте исключение блоком try/catch либо добавьте его в объявление throws.";
+        } else if (lower.contains("duplicate class")) {
+            return "Проверьте имя класса и package: в одном пакете не должно быть повторных объявлений этого класса.";
+        } else if (lower.contains("should be declared in a file named")) {
+            return "Переименуйте файл так, чтобы его имя совпадало с именем public-класса.";
+        } else if (lower.contains("cannot find class file")) {
+            return "Проверьте classpath и убедитесь, что необходимые классы собраны и доступны компилятору.";
+        } else if (lower.contains("is never used") || lower.contains("is not used")) {
+            return "Удалите неиспользуемое объявление либо используйте его по назначению.";
+        } else if (lower.contains("might not have been initialized")) {
+            return "Присвойте переменной значение при объявлении или во всех ветвях до ее использования.";
+        } else if (lower.contains("deprecated")) {
+            return "Замените устаревший API на рекомендованный аналог из документации Java.";
+        } else if (lower.contains("unchecked") || lower.contains("unsafe operations")) {
+            return "Проверьте параметры типов и добавьте корректную типизацию вместо raw types.";
+        }
+        return "";
     }
 
     private static void formatSource(Path source) throws IOException {
@@ -870,6 +924,7 @@ public class compiler {
         System.out.println("  java compiler debug <файл.java> [-- аргументы]  проверить, скомпилировать и запустить консольную/Swing-программу");
         System.out.println("  java compiler debug-results             показать последний отчет Debug-запуска");
         System.out.println("  java compiler history                    показать историю сеансов компилятора");
+        System.out.println("  java compiler connection database        открыть подключение к своей базе данных");
         System.out.println("  java JavaCompilerScriptsManager.compiler session <номер>  открыть сеанс и показать введенные команды");
         System.out.println("  connect | disconnect | status | help | history | session <номер> | exit  команды интерактивного режима");
         System.out.println("Требуется JDK. Проверяются исходники и скрипты Java с расширением .java.");
@@ -890,12 +945,12 @@ public class compiler {
     private static void runDukeAiChat(Scanner scanner) throws IOException {
         List<AssistantMessage> conversation = new ArrayList<>();
         conversation.add(new AssistantMessage("system",
-                "Ты — Duke AI Assistant, помощник по Java, компиляции и исправлению ошибок. "
+                "Ты — Duke AI Assistant, помощник по Java, компиляции и исправлению ошибок. Ещё ты можешь улучшать код, рефакторить и оптимизировать. Давай советы и рекомендации по улучшению кода, исправлению ошибок и оптимизации. "
                         + "Отвечай по-русски, объясняй причины ошибок и предлагай безопасные исправления. "
                         + "Не утверждай, что изменил файлы: только предлагай изменения."));
         conversation.add(new AssistantMessage("assistant", "Привет! Чем я могу помочь?"));
 
-        System.out.println("Duke AI Assistant");
+        System.out.println("Duke AI Assistant - ИИ-помощник по компиляции Java");
         System.out.println("Привет! Чем я могу помочь?");
         System.out.println("Введите /exit для завершения чата.");
         while (true) {
@@ -1006,25 +1061,41 @@ public class compiler {
 
     private static String jsonString(String value) {
         StringBuilder escaped = new StringBuilder("\"");
+
         for (int i = 0; i < value.length(); i++) {
             char character = value.charAt(i);
+
             switch (character) {
-                case '"' -> escaped.append("\\\"");
-                case '\\' -> escaped.append("\\\\");
-                case '\b' -> escaped.append("\\b");
-                case '\f' -> escaped.append("\\f");
-                case '\n' -> escaped.append("\\n");
-                case '\r' -> escaped.append("\\r");
-                case '\t' -> escaped.append("\\t");
-                default -> {
+                case '"':
+                    escaped.append("\\\"");
+                    break;
+                case '\\':
+                    escaped.append("\\\\");
+                    break;
+                case '\b':
+                    escaped.append("\\b");
+                    break;
+                case '\f':
+                    escaped.append("\\f");
+                    break;
+                case '\n':
+                    escaped.append("\\n");
+                    break;
+                case '\r':
+                    escaped.append("\\r");
+                    break;
+                case '\t':
+                    escaped.append("\\t");
+                    break;
+                default:
                     if (character < 0x20) {
                         escaped.append(String.format(Locale.ROOT, "\\u%04x", (int) character));
                     } else {
                         escaped.append(character);
                     }
-                }
             }
         }
+
         return escaped.append('"').toString();
     }
 
@@ -1063,24 +1134,48 @@ public class compiler {
             }
             char escaped = json.charAt(cursor++);
             switch (escaped) {
-                case '"', '\\', '/' -> value.append(escaped);
-                case 'b' -> value.append('\b');
-                case 'f' -> value.append('\f');
-                case 'n' -> value.append('\n');
-                case 'r' -> value.append('\r');
-                case 't' -> value.append('\t');
-                case 'u' -> {
+                case '"':
+                case '\\':
+                case '/':
+                    value.append(escaped);
+                    break;
+
+                case 'b':
+                    value.append('\b');
+                    break;
+
+                case 'f':
+                    value.append('\f');
+                    break;
+
+                case 'n':
+                    value.append('\n');
+                    break;
+
+                case 'r':
+                    value.append('\r');
+                    break;
+
+                case 't':
+                    value.append('\t');
+                    break;
+
+                case 'u':
                     if (cursor + 4 > json.length()) {
                         throw new IOException("Ollama вернула некорректную JSON-строку.");
                     }
                     try {
-                        value.append((char) Integer.parseInt(json.substring(cursor, cursor + 4), 16));
+                        value.append((char) Integer.parseInt(
+                                json.substring(cursor, cursor + 4), 16));
                     } catch (NumberFormatException e) {
-                        throw new IOException("Ollama вернула некорректную JSON-строку.", e);
+                        throw new IOException(
+                                "Ollama вернула некорректную JSON-строку.", e);
                     }
                     cursor += 4;
-                }
-                default -> throw new IOException("Ollama вернула некорректную JSON-строку.");
+                    break;
+
+                default:
+                    throw new IOException("Ollama вернула некорректную JSON-строку.");
             }
         }
         throw new IOException("Ollama вернула незавершенную JSON-строку.");
@@ -1215,7 +1310,7 @@ public class compiler {
     private static void printSessionCommands(CompilerSession session) {
         System.out.println("Команды сеанса «" + session.title + "» №" + session.number + ":");
         if (session.commands.isEmpty()) {
-            System.out.println("В этом сеансе команды еще не вводились.");
+            System.out.println("В этом сеансе команды еще не вводились. Попробуйте ввести первую команду");
             return;
         }
         for (int i = 0; i < session.commands.size(); i++) {
@@ -1323,7 +1418,7 @@ public class compiler {
         }
 
         private void append(String category, String name, String type, Tree tree) {
-            long start = positions.getStartPosition(tree);
+            long start = positions.getStartPosition(unit, tree);
             long line = start < 0 ? -1 : unit.getLineMap().getLineNumber(start);
             classifications.append(category).append(": ").append(name);
             if (!type.isEmpty()) {
@@ -1337,6 +1432,571 @@ public class compiler {
 
         private String getClassifications() {
             return classifications.toString();
+        }
+    }
+
+    private static final class DatabaseConnectionDialog {
+        private static final String[] DATABASE_TYPES = {
+            "Oracle", "Microsoft SQL Server", "PostgreSQL", "SQLite",
+            "MySQL / MariaDB", "Другая СУБД (JDBC URL)"
+        };
+        private static DatabaseFormValues rememberedValues;
+
+        private final JDialog dialog = new JDialog((Frame) null, "Новое подключение к базе данных", true);
+        private final JComboBox<String> databaseType = new JComboBox<>(DATABASE_TYPES);
+        private final JTextField connectionName = new JTextField();
+        private final JTextField username = new JTextField();
+        private final JPasswordField password = new JPasswordField();
+        private final JCheckBox savePassword = new JCheckBox("Сохранить пароль");
+        private final JComboBox<String> databaseVersion = new JComboBox<>();
+        private final JTextField host = new JTextField();
+        private final JTextField port = new JTextField();
+        private final JTextField sid = new JTextField();
+        private final JTextField globalName = new JTextField();
+        private final JTextField alias = new JTextField();
+        private final JTextField driverPath = new JTextField();
+        private final JTextField jdbcUrl = new JTextField();
+        private final JCheckBox withoutUser = new JCheckBox("Использовать базу данных без пользователя");
+        private String previousDefaultPort = "1521";
+
+        private DatabaseConnectionDialog() {
+            dialog.setDefaultCloseOperation(JDialog.DO_NOTHING_ON_CLOSE);
+            dialog.setLayout(new BorderLayout(12, 12));
+            dialog.add(createHeader(), BorderLayout.NORTH);
+            dialog.add(new JScrollPane(createForm()), BorderLayout.CENTER);
+            dialog.add(createButtons(), BorderLayout.SOUTH);
+            dialog.setSize(620, 690);
+            dialog.setLocationRelativeTo(null);
+
+            databaseType.addActionListener(event -> updateDatabaseOptions());
+            withoutUser.addActionListener(event -> updateUserFields());
+            dialog.addWindowListener(new WindowAdapter() {
+                @Override
+                public void windowClosing(WindowEvent event) {
+                    confirmCancel();
+                }
+            });
+            restoreRememberedValues();
+            updateDatabaseOptions();
+            updateUserFields();
+        }
+
+        private static void showDialog() {
+            new DatabaseConnectionDialog().dialog.setVisible(true);
+        }
+
+        private JPanel createHeader() {
+            JPanel header = new JPanel(new GridLayout(0, 1, 4, 4));
+            header.setBorder(BorderFactory.createEmptyBorder(16, 16, 4, 16));
+            JLabel title = new JLabel("Подключиться к базе данных");
+            title.setFont(title.getFont().deriveFont(18.0f));
+            header.add(title);
+            header.add(new JLabel("Пожалуйста, введите данные для подключения базы данных"));
+            return header;
+        }
+
+        private JPanel createForm() {
+            JPanel form = new JPanel(new GridLayout(0, 2, 8, 8));
+            form.setBorder(BorderFactory.createEmptyBorder(8, 16, 12, 16));
+            addField(form, "Источник базы данных", databaseType);
+            addField(form, "Название", connectionName);
+            addField(form, "Имя пользователя", username);
+            addField(form, "Пароль", password);
+            savePassword.setToolTipText("Пароль будет запомнен только до завершения текущего запуска программы.");
+            addField(form, "", savePassword);
+            databaseVersion.setEditable(true);
+            addField(form, "Версия БД", databaseVersion);
+            addField(form, "Хост", host);
+            addField(form, "Порт", port);
+            addField(form, "SID", sid);
+            addField(form, "Глобальное имя базы данных", globalName);
+            addField(form, "Псевдоним", alias);
+
+            JPanel driverField = new JPanel(new BorderLayout(6, 0));
+            driverField.add(driverPath, BorderLayout.CENTER);
+            JButton browseButton = new JButton("Обзор...");
+            browseButton.addActionListener(event -> chooseDriver());
+            driverField.add(browseButton, BorderLayout.EAST);
+            addField(form, "Путь к JDBC-драйверу", driverField);
+            addField(form, "JDBC URL (для другой СУБД)", jdbcUrl);
+            addField(form, "", withoutUser);
+            return form;
+        }
+
+        private JPanel createButtons() {
+            JPanel buttons = new JPanel(new FlowLayout(FlowLayout.RIGHT));
+            buttons.setBorder(BorderFactory.createEmptyBorder(0, 12, 12, 12));
+            JButton checkConnection = new JButton("Проверить подключение");
+            checkConnection.addActionListener(event -> startConnection(true));
+            JButton done = new JButton("Готово");
+            done.addActionListener(event -> startConnection(false));
+            JButton cancel = new JButton("Отмена");
+            cancel.addActionListener(event -> confirmCancel());
+            buttons.add(checkConnection);
+            buttons.add(done);
+            buttons.add(cancel);
+            return buttons;
+        }
+
+        private static void addField(JPanel panel, String label, java.awt.Component field) {
+            panel.add(new JLabel(label));
+            panel.add(field);
+        }
+
+        private void chooseDriver() {
+            JFileChooser chooser = new JFileChooser();
+            chooser.setFileFilter(new FileNameExtensionFilter("JDBC-драйверы (*.jar)", "jar"));
+            if (chooser.showOpenDialog(dialog) == JFileChooser.APPROVE_OPTION) {
+                driverPath.setText(chooser.getSelectedFile().getAbsolutePath());
+            }
+        }
+
+        private void updateDatabaseOptions() {
+            String selected = (String) databaseType.getSelectedItem();
+            String defaultPort = defaultPort(selected);
+            if (port.getText().trim().isEmpty() || port.getText().trim().equals(previousDefaultPort)) {
+                port.setText(defaultPort);
+            }
+            previousDefaultPort = defaultPort;
+
+            String[] versions;
+            if ("Oracle".equals(selected)) {
+                versions = new String[] {"Не указана", "Oracle 19c", "Oracle 21c", "Oracle 23ai", "Oracle 26ai"};
+            } else if ("Microsoft SQL Server".equals(selected)) {
+                versions = new String[] {"Не указана", "SQL Server 2019", "SQL Server 2022"};
+            } else if ("PostgreSQL".equals(selected)) {
+                versions = new String[] {"Не указана", "PostgreSQL 14", "PostgreSQL 15", "PostgreSQL 16", "PostgreSQL 17"};
+            } else if ("SQLite".equals(selected)) {
+                versions = new String[] {"Не указана", "SQLite 3"};
+            } else if ("MySQL / MariaDB".equals(selected)) {
+                versions = new String[] {"Не указана", "MySQL 8", "MariaDB 10", "MariaDB 11"};
+            } else {
+                versions = new String[] {"Не указана"};
+            }
+            Object oldVersion = databaseVersion.getSelectedItem();
+            databaseVersion.removeAllItems();
+            for (String version : versions) {
+                databaseVersion.addItem(version);
+            }
+            if (oldVersion != null) {
+                databaseVersion.setSelectedItem(oldVersion);
+            }
+            host.setToolTipText("Для SQLite укажите здесь путь к файлу базы данных.");
+            jdbcUrl.setEnabled("Другая СУБД (JDBC URL)".equals(selected));
+        }
+
+        private void updateUserFields() {
+            boolean enabled = !withoutUser.isSelected();
+            username.setEnabled(enabled);
+            password.setEnabled(enabled);
+            savePassword.setEnabled(enabled);
+        }
+
+        private void restoreRememberedValues() {
+            DatabaseFormValues values = rememberedValues;
+            if (values == null) {
+                return;
+            }
+            databaseType.setSelectedItem(values.databaseType);
+            connectionName.setText(values.connectionName);
+            username.setText(values.username);
+            password.setText(values.password);
+            savePassword.setSelected(values.savePassword);
+            databaseVersion.setSelectedItem(values.databaseVersion);
+            host.setText(values.host);
+            port.setText(values.port);
+            sid.setText(values.sid);
+            globalName.setText(values.globalName);
+            alias.setText(values.alias);
+            driverPath.setText(values.driverPath);
+            jdbcUrl.setText(values.jdbcUrl);
+            withoutUser.setSelected(values.withoutUser);
+        }
+
+        private void startConnection(boolean testOnly) {
+            final DatabaseSettings settings;
+            try {
+                settings = readSettings();
+            } catch (IllegalArgumentException e) {
+                JOptionPane.showMessageDialog(dialog, e.getMessage(),
+                        "Проверьте данные подключения", JOptionPane.WARNING_MESSAGE);
+                return;
+            }
+
+            JDialog progress = new JDialog(dialog,
+                    testOnly ? "Проверка подключения" : "Подключение к базе данных", true);
+            JPanel progressPanel = new JPanel(new BorderLayout(10, 10));
+            progressPanel.setBorder(BorderFactory.createEmptyBorder(18, 18, 18, 18));
+            progressPanel.add(new JLabel(testOnly
+                    ? "Проверка доступности базы данных..."
+                    : "Проверка данных и установка подключения..."), BorderLayout.NORTH);
+            JProgressBar progressBar = new JProgressBar();
+            progressBar.setIndeterminate(true);
+            progressPanel.add(progressBar, BorderLayout.CENTER);
+            progress.setContentPane(progressPanel);
+            progress.setDefaultCloseOperation(JDialog.DO_NOTHING_ON_CLOSE);
+            progress.pack();
+            progress.setLocationRelativeTo(dialog);
+
+            SwingWorker<ConnectionAttempt, Void> worker = new SwingWorker<ConnectionAttempt, Void>() {
+                @Override
+                protected ConnectionAttempt doInBackground() throws Exception {
+                    return connect(settings);
+                }
+
+                @Override
+                protected void done() {
+                    progress.dispose();
+                    try {
+                        ConnectionAttempt attempt = get();
+                        if (testOnly) {
+                            String warning = closeConnection(attempt.connection, attempt.driverLoader);
+                            String message = "Проверка подключения прошла успешно.";
+                            if (!warning.isEmpty()) {
+                                message += "\nПредупреждение при закрытии тестового соединения: " + warning;
+                            }
+                            JOptionPane.showMessageDialog(dialog, message, "Подключение проверено",
+                                    JOptionPane.INFORMATION_MESSAGE);
+                            return;
+                        }
+
+                        Connection previousConnection = databaseConnection;
+                        URLClassLoader previousLoader = databaseDriverLoader;
+                        databaseConnection = attempt.connection;
+                        databaseDriverLoader = attempt.driverLoader;
+                        rememberValues(settings);
+
+                        String warning = closeConnection(previousConnection, previousLoader);
+                        dialog.dispose();
+                        String message = "Подключение к базе данных установлено.";
+                        if (!warning.isEmpty()) {
+                            message += "\nПредупреждение: " + warning;
+                        }
+                        JOptionPane.showMessageDialog(null, message, "Подключение выполнено",
+                                JOptionPane.INFORMATION_MESSAGE);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        showConnectionError("Проверка подключения была прервана.");
+                    } catch (java.util.concurrent.ExecutionException e) {
+                        showConnectionError(formatConnectionError(e.getCause(), settings));
+                    }
+                }
+            };
+            worker.execute();
+            progress.setVisible(true);
+        }
+
+        private DatabaseSettings readSettings() {
+            DatabaseSettings settings = new DatabaseSettings();
+            settings.databaseType = (String) databaseType.getSelectedItem();
+            settings.connectionName = connectionName.getText().trim();
+            settings.username = username.getText().trim();
+            settings.password = new String(password.getPassword());
+            settings.savePassword = savePassword.isSelected();
+            settings.databaseVersion = (String) databaseVersion.getSelectedItem();
+            settings.host = host.getText().trim();
+            settings.port = port.getText().trim();
+            settings.sid = sid.getText().trim();
+            settings.globalName = globalName.getText().trim();
+            settings.alias = alias.getText().trim();
+            settings.driverPath = driverPath.getText().trim();
+            settings.jdbcUrl = jdbcUrl.getText().trim();
+            settings.withoutUser = withoutUser.isSelected();
+
+            if (settings.connectionName.isEmpty()) {
+                throw new IllegalArgumentException("Введите название подключения.");
+            }
+            if (!settings.withoutUser && settings.username.isEmpty()) {
+                throw new IllegalArgumentException("Введите имя пользователя или включите режим без пользователя.");
+            }
+            if (!"SQLite".equals(settings.databaseType)
+                    && !"Другая СУБД (JDBC URL)".equals(settings.databaseType)
+                    && settings.host.isEmpty()
+                    && !("Oracle".equals(settings.databaseType) && !settings.alias.isEmpty())) {
+                throw new IllegalArgumentException("Введите хост базы данных.");
+            }
+            if (!"SQLite".equals(settings.databaseType)
+                    && !"Другая СУБД (JDBC URL)".equals(settings.databaseType)) {
+                try {
+                    int portNumber = Integer.parseInt(settings.port);
+                    if (portNumber < 1 || portNumber > 65535) {
+                        throw new NumberFormatException();
+                    }
+                } catch (NumberFormatException e) {
+                    throw new IllegalArgumentException("Порт должен быть числом от 1 до 65535.");
+                }
+            }
+            if ("Oracle".equals(settings.databaseType) && settings.sid.isEmpty()
+                    && settings.globalName.isEmpty() && settings.alias.isEmpty()) {
+                throw new IllegalArgumentException("Для Oracle укажите SID, глобальное имя базы данных или псевдоним.");
+            }
+            if ("Другая СУБД (JDBC URL)".equals(settings.databaseType)
+                    && !settings.jdbcUrl.toLowerCase(Locale.ROOT).startsWith("jdbc:")) {
+                throw new IllegalArgumentException("Укажите полный JDBC URL, начинающийся с jdbc:.");
+            }
+            return settings;
+        }
+
+        private static ConnectionAttempt connect(DatabaseSettings settings)
+                throws SQLException, IOException, ReflectiveOperationException {
+            String jdbcUrl = createJdbcUrl(settings);
+            Properties properties = new Properties();
+            if (!settings.withoutUser) {
+                properties.setProperty("user", settings.username);
+                properties.setProperty("password", settings.password);
+            }
+
+            URLClassLoader loader = null;
+            try {
+                if (!settings.driverPath.isEmpty()) {
+                    Path driverFile = Paths.get(settings.driverPath).toAbsolutePath().normalize();
+                    if (!Files.isRegularFile(driverFile) || !driverFile.getFileName().toString()
+                            .toLowerCase(Locale.ROOT).endsWith(".jar")) {
+                        throw new SQLException("JDBC-драйвер не найден или путь не указывает на JAR-файл: "
+                                + driverFile);
+                    }
+                    URL driverUrl = driverFile.toUri().toURL();
+                    loader = new URLClassLoader(new URL[] {driverUrl}, compiler.class.getClassLoader());
+                    String driverClass = driverClassName(settings.databaseType);
+                    if (driverClass == null) {
+                        for (Driver driver : ServiceLoader.load(Driver.class, loader)) {
+                            Connection connection = driver.connect(jdbcUrl, properties);
+                            if (connection != null) {
+                                return new ConnectionAttempt(connection, loader);
+                            }
+                        }
+                        throw new SQLException("В указанном JDBC JAR не найден драйвер для URL "
+                                + jdbcUrl + ".");
+                    }
+                    Driver driver = (Driver) Class.forName(driverClass, true, loader)
+                            .getDeclaredConstructor().newInstance();
+                    Connection connection = driver.connect(jdbcUrl, properties);
+                    if (connection == null) {
+                        throw new SQLException("JDBC-драйвер не принимает URL: " + jdbcUrl);
+                    }
+                    return new ConnectionAttempt(connection, loader);
+                }
+
+                String driverClass = driverClassName(settings.databaseType);
+                if (driverClass != null) {
+                    try {
+                        Class.forName(driverClass);
+                    } catch (ClassNotFoundException e) {
+                        throw new SQLException("Не установлен JDBC-драйвер " + driverClass
+                                + ". Укажите путь к JDBC JAR-файлу.", e);
+                    }
+                }
+                return new ConnectionAttempt(DriverManager.getConnection(jdbcUrl, properties), null);
+            } catch (SQLException | IOException | ReflectiveOperationException e) {
+                if (loader != null) {
+                    try {
+                        loader.close();
+                    } catch (IOException closeError) {
+                        e.addSuppressed(closeError);
+                    }
+                }
+                throw e;
+            }
+        }
+
+        private static String createJdbcUrl(DatabaseSettings settings) throws SQLException {
+            String host = settings.host;
+            String port = settings.port.isEmpty() ? defaultPort(settings.databaseType) : settings.port;
+            String name = settings.connectionName;
+            if ("Oracle".equals(settings.databaseType)) {
+                if (!settings.alias.isEmpty()) {
+                    return "jdbc:oracle:thin:@" + settings.alias;
+                }
+                String service = !settings.globalName.isEmpty() ? settings.globalName : settings.sid;
+                if (host.isEmpty()) {
+                    throw new SQLException("Для подключения Oracle через имя сервиса или SID требуется хост.");
+                }
+                if (!settings.globalName.isEmpty()) {
+                    return "jdbc:oracle:thin:@//" + host + ":" + port + "/" + service;
+                }
+                return "jdbc:oracle:thin:@" + host + ":" + port + ":" + service;
+            }
+            if ("Microsoft SQL Server".equals(settings.databaseType)) {
+                return "jdbc:sqlserver://" + host + ":" + port + ";databaseName=" + name;
+            }
+            if ("PostgreSQL".equals(settings.databaseType)) {
+                return "jdbc:postgresql://" + host + ":" + port + "/" + name;
+            }
+            if ("MySQL / MariaDB".equals(settings.databaseType)) {
+                return "jdbc:mysql://" + host + ":" + port + "/" + name;
+            }
+            if ("SQLite".equals(settings.databaseType)) {
+                String databaseFile = !host.isEmpty() ? host : name;
+                return "jdbc:sqlite:" + databaseFile;
+            }
+            if ("Другая СУБД (JDBC URL)".equals(settings.databaseType)) {
+                return settings.jdbcUrl;
+            }
+            throw new SQLException("Неизвестный источник базы данных: " + settings.databaseType);
+        }
+
+        private static String driverClassName(String databaseType) {
+            if ("Oracle".equals(databaseType)) {
+                return "oracle.jdbc.OracleDriver";
+            }
+            if ("Microsoft SQL Server".equals(databaseType)) {
+                return "com.microsoft.sqlserver.jdbc.SQLServerDriver";
+            }
+            if ("PostgreSQL".equals(databaseType)) {
+                return "org.postgresql.Driver";
+            }
+            if ("SQLite".equals(databaseType)) {
+                return "org.sqlite.JDBC";
+            }
+            if ("MySQL / MariaDB".equals(databaseType)) {
+                return "com.mysql.cj.jdbc.Driver";
+            }
+            return null;
+        }
+
+        private static String defaultPort(String databaseType) {
+            if ("Microsoft SQL Server".equals(databaseType)) {
+                return "1433";
+            }
+            if ("PostgreSQL".equals(databaseType)) {
+                return "5432";
+            }
+            if ("MySQL / MariaDB".equals(databaseType)) {
+                return "3306";
+            }
+            return "1521";
+        }
+
+        private static String closeConnection(Connection connection, URLClassLoader loader) {
+            StringBuilder warning = new StringBuilder();
+            if (connection != null) {
+                try {
+                    connection.close();
+                } catch (SQLException e) {
+                    warning.append("не удалось закрыть предыдущее подключение: ").append(e.getMessage());
+                }
+            }
+            if (loader != null) {
+                try {
+                    loader.close();
+                } catch (IOException e) {
+                    if (warning.length() > 0) {
+                        warning.append("; ");
+                    }
+                    warning.append("не удалось закрыть загрузчик JDBC-драйвера: ").append(e.getMessage());
+                }
+            }
+            return warning.toString();
+        }
+
+        private static String formatConnectionError(Throwable error, DatabaseSettings settings) {
+            String message = error.getMessage() == null ? error.getClass().getSimpleName() : error.getMessage();
+            String lower = message.toLowerCase(Locale.ROOT);
+            StringBuilder details = new StringBuilder(message);
+            if (hasCause(error, ClassNotFoundException.class)
+                    || hasCause(error, NoClassDefFoundError.class)
+                    || lower.contains("no suitable driver") || lower.contains("не установлен jdbc-драйвер")) {
+                details.append("\nПроверьте наличие совместимого JDBC-драйвера или укажите путь к его JAR-файлу.");
+            } else if (lower.contains("refused") || lower.contains("timeout")
+                    || lower.contains("unknown host") || lower.contains("connect timed out")) {
+                details.append("\nПроверьте хост, порт, доступность сервера и сетевые правила.");
+            } else if ("Oracle".equals(settings.databaseType)) {
+                details.append("\nПроверьте SID, глобальное имя базы данных, псевдоним и версию Oracle.");
+            } else {
+                details.append("\nПроверьте имя базы данных, хост, порт, учетные данные и совместимость версии БД.");
+            }
+            return details.toString();
+        }
+
+        private static boolean hasCause(Throwable error, Class<? extends Throwable> type) {
+            for (Throwable cause = error; cause != null; cause = cause.getCause()) {
+                if (type.isInstance(cause)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private void showConnectionError(String message) {
+            JOptionPane.showMessageDialog(dialog, message, "Не удалось подключиться",
+                    JOptionPane.ERROR_MESSAGE);
+        }
+
+        private void confirmCancel() {
+            Object[] options = {"Да", "Нет"};
+            int answer = JOptionPane.showOptionDialog(dialog,
+                    "Вы точно хотите отменить? Введеные ваши данные базы данных сбросятся и придется все заново заполнять.",
+                    "Подтверждение отмены", JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE,
+                    null, options, options[1]);
+            if (answer == 0) {
+                rememberedValues = null;
+                dialog.dispose();
+            }
+        }
+
+        private void rememberValues(DatabaseSettings settings) {
+            rememberedValues = new DatabaseFormValues(settings);
+        }
+
+        private static final class DatabaseSettings {
+            private String databaseType;
+            private String connectionName;
+            private String username;
+            private String password;
+            private boolean savePassword;
+            private String databaseVersion;
+            private String host;
+            private String port;
+            private String sid;
+            private String globalName;
+            private String alias;
+            private String driverPath;
+            private String jdbcUrl;
+            private boolean withoutUser;
+        }
+
+        private static final class ConnectionAttempt {
+            private final Connection connection;
+            private final URLClassLoader driverLoader;
+
+            private ConnectionAttempt(Connection connection, URLClassLoader driverLoader) {
+                this.connection = connection;
+                this.driverLoader = driverLoader;
+            }
+        }
+
+        private static final class DatabaseFormValues {
+            private final String databaseType;
+            private final String connectionName;
+            private final String username;
+            private final String password;
+            private final boolean savePassword;
+            private final String databaseVersion;
+            private final String host;
+            private final String port;
+            private final String sid;
+            private final String globalName;
+            private final String alias;
+            private final String driverPath;
+            private final String jdbcUrl;
+            private final boolean withoutUser;
+
+            private DatabaseFormValues(DatabaseSettings settings) {
+                databaseType = settings.databaseType;
+                connectionName = settings.connectionName;
+                username = settings.username;
+                password = settings.savePassword ? settings.password : "";
+                savePassword = settings.savePassword;
+                databaseVersion = settings.databaseVersion == null ? "Не указана" : settings.databaseVersion;
+                host = settings.host;
+                port = settings.port;
+                sid = settings.sid;
+                globalName = settings.globalName;
+                alias = settings.alias;
+                driverPath = settings.driverPath;
+                jdbcUrl = settings.jdbcUrl;
+                withoutUser = settings.withoutUser;
+            }
         }
     }
 
@@ -1358,7 +2018,7 @@ public class compiler {
             for (int i = 0; i < currentDepth; i++) {
                 System.out.print("  ");
             }
-            long start = positions.getStartPosition(tree);
+            long start = positions.getStartPosition(unit, tree);
             long line = start < 0 ? -1 : unit.getLineMap().getLineNumber(start);
             System.out.println(tree.getKind() + (line > 0 ? " (строка " + line + ")" : ""));
             return super.scan(tree, currentDepth + 1);
