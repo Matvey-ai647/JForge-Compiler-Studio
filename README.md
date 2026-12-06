@@ -141,5 +141,4 @@ Java зарегистрирован корпорацией Oracle
 
 # Обратная связь с нашими разработчиками
 Есть вопрос, предложение, благодраность или проблема? Заполните анкету, напишите сообщение и отправьте нам. Прием заявок неограничен.
-Заполнить анкету можно по этой ссылке снизу:
-https://docs.google.com/forms/d/e/1FAIpQLScrNQKcr22n5O2zMsk-9XlhCbOe6ZrqHgYjtZFYnMOCOIn8RA/viewform?usp=publish-editor
+[Связаться со обратной связью](https://docs.google.com/forms/d/e/1FAIpQLScrNQKcr22n5O2zMsk-9XlhCbOe6ZrqHgYjtZFYnMOCOIn8RA/viewform?usp=publish-editor)
