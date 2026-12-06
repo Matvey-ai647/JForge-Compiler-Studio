@@ -15,7 +15,7 @@ public class installer {
     private static final String INSTALL_DIRECTORY = ".java-compiler-scripts-manager";
 
     public static void main(String[] args) {
-        System.out.println("Добро пожаловать в инсталлятор Java Compiler Scripts Manager Setup Installer.");
+        System.out.println("Добро пожаловать в инсталлятор JForge Compiler Studio Setup Installer.");
         System.out.println("Если вы готовы к установке, введите команду \"javac  start install\"");
         System.out.println("Для запуска мастера: javac installer.java, затем java installer");
         System.out.print("> ");
@@ -96,7 +96,7 @@ public class installer {
         showProgress(100, "Установка завершена");
 
         System.out.println();
-        System.out.println("Java Compiler Scripts Manager установлен.");
+        System.out.println("JForge Compiler Studio установлен.");
         System.out.println("Исходный код и классы: " + installDirectory);
         System.out.println("Команда запуска: \"" + launcher + "\"");
         System.out.println("Зависимости и интернет-соединение для установки не требуются: используется JDK.");
