@@ -95,7 +95,7 @@ import com.sun.source.util.Trees;
 
 /**
  * Как активировать компилятор JForge Compiler Studio:
- *
+ * Чтобы активировать компилятор, ниже смотрите команду активации компилятора
  * Активировать последнюю версию: java compiler.java
  */
 public class compiler {
@@ -154,67 +154,67 @@ public class compiler {
         if (currentSession != null) {
             printSessionCommands(currentSession);
         }
-        try (Scanner scanner = new Scanner(System.in)) {
-            System.out.println("JForge Compiler Studio " + VERSION);
-            System.out.println("Здравствуйте! С чего начнем?");
-            System.out.println("Введите help для списка команд, exit для выхода.");
+        Scanner scanner = new Scanner(System.in);
+        System.out.println("JForge Compiler Studio " + VERSION);
+        System.out.println("Здравствуйте! С чего начнем?");
+        System.out.println("Введите help для списка команд, exit для выхода.");
 
-            while (true) {
-                System.out.print(connected ? "java> " : "java(disconnected)> ");
-                if (!scanner.hasNextLine()) {
-                    break;
-                }
-                String line = scanner.nextLine().trim();
-                if (line.isEmpty()) {
-                    continue;
-                }
+        while (true) {
+            System.out.print(connected ? "java> " : "java(disconnected)> ");
+            if (!scanner.hasNextLine()) {
+                break;
+            }
+            String line = scanner.nextLine().trim();
+            if (line.isEmpty()) {
+                continue;
+            }
 
-                currentSession = currentSession == null ? new CompilerSession() : currentSession;
-                currentSession.commands.add(line);
-                String[] args;
+            currentSession = currentSession == null ? new CompilerSession() : currentSession;
+            currentSession.commands.add(line);
+            String[] args;
+            try {
+                args = splitCommand(line);
+            } catch (IllegalArgumentException e) {
+                System.out.println("Ошибка: " + e.getMessage());
+                continue;
+            }
+            if (args.length == 0) {
+                continue;
+            }
+            if ("exit".equalsIgnoreCase(args[0]) || "quit".equalsIgnoreCase(args[0])) {
+                break;
+            }
+            if ("session".equalsIgnoreCase(args[0])) {
                 try {
-                    args = splitCommand(line);
-                } catch (IllegalArgumentException e) {
-                    System.out.println("Ошибка: " + e.getMessage());
-                    continue;
-                }
-                if (args.length == 0) {
-                    continue;
-                }
-                if ("exit".equalsIgnoreCase(args[0]) || "quit".equalsIgnoreCase(args[0])) {
-                    break;
-                }
-                if ("session".equalsIgnoreCase(args[0])) {
-                    try {
-                        if (args.length != 2) {
-                            throw new IllegalArgumentException("использование: session <номер>");
-                        }
-                        int sessionNumber = Integer.parseInt(args[1]);
-                        CompilerSession selectedSession = findSession(loadSessions(), sessionNumber);
-                        if (selectedSession == null) {
-                            throw new IllegalArgumentException("сеанс №" + sessionNumber + " не найден.");
-                        }
-                        if (currentSession.number != selectedSession.number) {
-                            saveSession(currentSession);
-                            currentSession = selectedSession;
-                        }
-                        printSessionCommands(currentSession);
-                    } catch (IOException e) {
-                        System.out.println("Ошибка ввода-вывода: " + e.getMessage());
-                    } catch (IllegalArgumentException e) {
-                        System.out.println("Ошибка: " + e.getMessage());
+                    if (args.length != 2) {
+                        throw new IllegalArgumentException("использование: session <номер>");
                     }
-                    continue;
-                }
-                try {
-                    runCommand(args, scanner);
+                    int sessionNumber = Integer.parseInt(args[1]);
+                    CompilerSession selectedSession = findSession(loadSessions(), sessionNumber);
+                    if (selectedSession == null) {
+                        throw new IllegalArgumentException("сеанс №" + sessionNumber + " не найден.");
+                    }
+                    if (currentSession.number != selectedSession.number) {
+                        saveSession(currentSession);
+                        currentSession = selectedSession;
+                    }
+                    printSessionCommands(currentSession);
                 } catch (IOException e) {
                     System.out.println("Ошибка ввода-вывода: " + e.getMessage());
                 } catch (IllegalArgumentException e) {
                     System.out.println("Ошибка: " + e.getMessage());
                 }
+                continue;
+            }
+            try {
+                runCommand(args);
+            } catch (IOException e) {
+                System.out.println("Ошибка ввода-вывода: " + e.getMessage());
+            } catch (IllegalArgumentException e) {
+                System.out.println("Ошибка: " + e.getMessage());
             }
         }
+        scanner.close();
         if (currentSession == null) {
             currentSession = new CompilerSession();
         }
@@ -256,10 +256,6 @@ public class compiler {
     }
 
     private static int runCommand(String[] args) throws IOException {
-        return runCommand(args, null);
-    }
-
-    private static int runCommand(String[] args, Scanner scanner) throws IOException {
         if (args.length >= 4 && "java".equalsIgnoreCase(args[0])
                 && "compiler".equalsIgnoreCase(args[1])) {
             args = Arrays.copyOfRange(args, 2, args.length);
@@ -1872,7 +1868,7 @@ public class compiler {
         }
 
         private void append(String category, String name, String type, Tree tree) {
-            long start = positions.getStartPosition(unit, tree);
+            long start = positions.getStartPosition(tree);
             long line = start < 0 ? -1 : unit.getLineMap().getLineNumber(start);
             classifications.append(category).append(": ").append(name);
             if (!type.isEmpty()) {
@@ -2736,7 +2732,7 @@ public class compiler {
             for (int i = 0; i < currentDepth; i++) {
                 System.out.print("  ");
             }
-            long start = positions.getStartPosition(unit, tree);
+            long start = positions.getStartPosition(tree);
             long line = start < 0 ? -1 : unit.getLineMap().getLineNumber(start);
             System.out.println(tree.getKind() + (line > 0 ? " (строка " + line + ")" : ""));
             return super.scan(tree, currentDepth + 1);
