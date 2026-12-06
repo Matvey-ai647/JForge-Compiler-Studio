@@ -39,7 +39,9 @@ java-compiler-oracle
 ├── examples/HelloWorld.java
 └── pom.xml
 ```
+## Как был разработан компилятор?
 
+Компилятор JForge написана на Java и создана индивидуальной компанией Shainn Systems
 ## Требования
 
 - JDK 25 LTS или новее;
