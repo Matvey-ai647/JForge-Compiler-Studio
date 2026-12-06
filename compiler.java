@@ -1,4 +1,4 @@
-package JavaCompilerScriptsManager;
+package JForgeCompilerStudio;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -94,10 +94,9 @@ import com.sun.source.util.TreeScanner;
 import com.sun.source.util.Trees;
 
 /**
- * Как активировать компилятор Java Compiler Scripts Manager:
+ * Как активировать компилятор JForge Compiler Studio:
  *
- * Активировать последнюю версию: javac compiler.java
- * Активировать первый выпуск версии 1.0:   java compiler
+ * Активировать последнюю версию: java compiler.java
  */
 public class compiler {
     private static final String VERSION = "4.19.5";
@@ -156,7 +155,7 @@ public class compiler {
             printSessionCommands(currentSession);
         }
         try (Scanner scanner = new Scanner(System.in)) {
-            System.out.println("Java Compiler Scripts Manager " + VERSION);
+            System.out.println("JForge Compiler Studio " + VERSION);
             System.out.println("Здравствуйте! С чего начнем?");
             System.out.println("Введите help для списка команд, exit для выхода.");
 
@@ -990,7 +989,7 @@ public class compiler {
         properties.setProperty("lintEnabled", Boolean.toString(settings.lintEnabled));
         Files.createDirectories(COMPILER_SETTINGS.getParent());
         try (OutputStream output = Files.newOutputStream(COMPILER_SETTINGS)) {
-            properties.store(output, "Java Compiler Scripts Manager settings");
+            properties.store(output, "JForge Compiler Studio settings");
         }
     }
 
@@ -1114,8 +1113,8 @@ public class compiler {
     }
 
     private static void printHelp() {
-        System.out.println("Java Compiler Scripts Manager " + VERSION);
-        System.out.println("Добро пожаловать в компилятор Java Compiler Scripts Manager. Ознакомьтесь как использавать этот компилятор");
+        System.out.println("JForge Compiler Studio " + VERSION);
+        System.out.println("Добро пожаловать в компилятор JForge Compiler Studio. Ознакомьтесь как использавать этот компилятор");
         System.out.println("Использование:");
         System.out.println("  java compiler                         интерактивный режим");
         System.out.println("  java compiler cli                     CLI-режим без графического интерфейса");
@@ -1153,11 +1152,11 @@ public class compiler {
         System.out.println("https://github.com/Matvey-ai647/Java-Compiler-Scripts-Manager");
         System.out.println("----ССЫЛКА НА ИСХОДНЫЙ КОД КОМПИЛЯТОРА JAVA----");
         System.out.println("https://github.com/Matvey-ai647/Java-Compiler-Scripts-Manager/blob/main/compiler.java");
-        System.out.println("Посетите наш официальный сайт Java Compiler Scripts Manager");
+        System.out.println("Посетите наш официальный сайт JForge Compiler Studio");
         System.out.println("----НАШ ОФИЦИАЛЬНЫЙ САЙТ----");
         System.out.println("https://sites.google.com/view/javacompilerscriptsmanager/%D0%B3%D0%BB%D0%B0%D0%B2%D0%BD%D0%B0%D1%8F");
         System.out.println("----Помогайте нам с компилятором----");
-        System.out.println("Привет, мы команда Java Compiler. И мы хотим чтобы наш компилятор стал полезным и профессиональным для удобства с работой Java. Если вы хотите нам помочь, оставьте нам комментарий к нашему исходному коду GitHub. Спасибо!");
+        System.out.println("Привет, мы компания Shainn Systems. И мы хотим чтобы наш компилятор стал полезным и профессиональным для удобства с работой Java. Если вы хотите нам помочь, оставьте нам комментарий к нашему исходному коду GitHub. Спасибо!");
     }
 
     private static void openDukeAiChat() {
