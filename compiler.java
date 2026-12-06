@@ -1,5 +1,7 @@
 package JavaCompilerScriptsManager;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.lang.reflect.InvocationTargetException;
 import java.net.URI;
 import java.net.URL;
@@ -101,6 +103,8 @@ public class compiler {
     private static final String VERSION = "4.19.5";
     private static final Path ANALYZER_RESULTS = Paths.get("compiler-analyzer-results.txt");
     private static final Path DEBUG_RESULTS = Paths.get("compiler-debug-results.txt");
+    private static final Path COMPILER_SETTINGS = Paths.get(System.getProperty("user.home"),
+            ".java-compiler-scripts-manager", "compiler.properties");
     private static final Path SESSION_HISTORY = Paths.get(System.getProperty("user.home"),
             ".java-compiler-scripts-manager", "sessions.tsv");
     private static final DateTimeFormatter SESSION_DATE_FORMAT =
@@ -118,6 +122,7 @@ public class compiler {
                 System.err.println("Ошибка ввода-вывода: " + e.getMessage());
                 System.exit(2);
             }
+
             return;
         }
         if (args.length == 0) {
@@ -263,6 +268,25 @@ public class compiler {
         String command = args[0].toLowerCase(Locale.ROOT);
         if ("help".equals(command) || "--help".equals(command) || "-h".equals(command)) {
             printHelp();
+            return 0;
+        }
+        if ("settings".equals(command)) {
+            if (args.length != 1) {
+                throw new IllegalArgumentException("использование: settings");
+            }
+            if (GraphicsEnvironment.isHeadless()) {
+                throw new IllegalArgumentException("Окно настроек нельзя открыть в безоконной среде.");
+            }
+            CompilerSettings settings = loadCompilerSettings();
+            try {
+                SwingUtilities.invokeAndWait(() -> CompilerSettingsDialog.showDialog(settings));
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IllegalArgumentException("Открытие окна настроек было прервано.", e);
+            } catch (InvocationTargetException e) {
+                throw new IllegalArgumentException("Не удалось открыть окно настроек: "
+                        + e.getCause().getMessage(), e.getCause());
+            }
             return 0;
         }
         if ("ai".equals(command)) {
@@ -415,7 +439,8 @@ public class compiler {
             return analyze(source, true, null);
         }
         if ("compile".equals(command)) {
-            Path outputDirectory = Paths.get("out").toAbsolutePath().normalize();
+            Path outputDirectory = Paths.get(loadCompilerSettings().outputDirectory)
+                    .toAbsolutePath().normalize();
             for (int i = 2; i < args.length; i++) {
                 if ("--out".equals(args[i]) && i + 1 < args.length) {
                     outputDirectory = Paths.get(args[++i]).toAbsolutePath().normalize();
@@ -607,7 +632,7 @@ public class compiler {
         TechnicalMetricsScanner metrics = new TechnicalMetricsScanner();
         try {
             JavaFileObject sourceObject = createSourceFileObject(source);
-            List<String> options = Arrays.asList("-proc:none", "-Xlint:all", "-encoding", "UTF-8");
+            List<String> options = compilerOptions(loadCompilerSettings());
             JavacTask task = (JavacTask) javaCompiler.getTask(
                     null, fileManager, diagnostics, options, null, Arrays.asList(sourceObject));
             for (CompilationUnitTree unit : task.parse()) {
@@ -671,7 +696,8 @@ public class compiler {
     }
 
     private static int runDebug(Path source, String[] programArgs) throws IOException {
-        Path outputDirectory = Paths.get("out", "debug").toAbsolutePath().normalize();
+        Path outputDirectory = Paths.get(loadCompilerSettings().outputDirectory, "debug")
+                .toAbsolutePath().normalize();
         Files.createDirectories(outputDirectory);
         System.out.println("Начинается сборка, проверка синтаксиса и компиляция перед запуском Debug...");
         StringBuilder diagnosticsReport = new StringBuilder();
@@ -857,15 +883,12 @@ public class compiler {
         }
 
         DiagnosticCollector<JavaFileObject> diagnostics = new DiagnosticCollector<>();
+        CompilerSettings settings = loadCompilerSettings();
         try (StandardJavaFileManager fileManager = javaCompiler.getStandardFileManager(
                 diagnostics, Locale.ROOT, StandardCharsets.UTF_8)) {
             JavaFileObject unit = createSourceFileObject(source);
             Iterable<? extends JavaFileObject> units = Arrays.asList(unit);
-            List<String> options = new ArrayList<>();
-            options.add("-proc:none");
-            options.add("-Xlint:all");
-            options.add("-encoding");
-            options.add("UTF-8");
+            List<String> options = compilerOptions(settings);
             if (outputDirectory != null) {
                 options.add("-d");
                 options.add(outputDirectory.toString());
@@ -923,6 +946,61 @@ public class compiler {
                 return normalized;
             }
         };
+    }
+
+    private static List<String> compilerOptions(CompilerSettings settings) {
+        List<String> options = new ArrayList<>();
+        options.add("-proc:none");
+        if (settings.lintEnabled) {
+            options.add("-Xlint:all");
+        }
+        options.add("-encoding");
+        options.add("UTF-8");
+        if (!settings.release.isEmpty()) {
+            options.add("--release");
+            options.add(settings.release);
+        }
+        return options;
+    }
+
+    private static CompilerSettings loadCompilerSettings() throws IOException {
+        CompilerSettings settings = new CompilerSettings();
+        if (Files.isRegularFile(COMPILER_SETTINGS)) {
+            Properties properties = new Properties();
+            try (InputStream input = Files.newInputStream(COMPILER_SETTINGS)) {
+                properties.load(input);
+            }
+            settings.outputDirectory = properties.getProperty("outputDirectory", settings.outputDirectory).trim();
+            settings.release = properties.getProperty("release", settings.release).trim();
+            String lintEnabled = properties.getProperty("lintEnabled", Boolean.toString(settings.lintEnabled));
+            if (!"true".equalsIgnoreCase(lintEnabled) && !"false".equalsIgnoreCase(lintEnabled)) {
+                throw new IOException("Некорректное значение lintEnabled в " + COMPILER_SETTINGS + ".");
+            }
+            settings.lintEnabled = Boolean.parseBoolean(lintEnabled);
+        }
+        validateCompilerSettings(settings);
+        return settings;
+    }
+
+    private static void saveCompilerSettings(CompilerSettings settings) throws IOException {
+        validateCompilerSettings(settings);
+        Properties properties = new Properties();
+        properties.setProperty("outputDirectory", settings.outputDirectory);
+        properties.setProperty("release", settings.release);
+        properties.setProperty("lintEnabled", Boolean.toString(settings.lintEnabled));
+        Files.createDirectories(COMPILER_SETTINGS.getParent());
+        try (OutputStream output = Files.newOutputStream(COMPILER_SETTINGS)) {
+            properties.store(output, "Java Compiler Scripts Manager settings");
+        }
+    }
+
+    private static void validateCompilerSettings(CompilerSettings settings) throws IOException {
+        if (settings.outputDirectory.trim().isEmpty()) {
+            throw new IOException("Каталог выходных файлов не может быть пустым.");
+        }
+        if (!settings.release.isEmpty() && !settings.release.matches("\\d+")) {
+            throw new IOException("Целевая версия Java должна быть пустой или состоять из цифр.");
+        }
     }
 
     private static long countErrors(DiagnosticCollector<JavaFileObject> diagnostics) {
@@ -1043,12 +1121,14 @@ public class compiler {
         System.out.println("  java compiler cli                     CLI-режим без графического интерфейса");
         System.out.println("  java compiler --cli                   CLI-режим без графического интерфейса");
         System.out.println("  java compiler ai                      открыть чат Duke AI Assistant");
+        System.out.println("  java compiler settings                открыть настройки компилятора");
         System.out.println("  java compiler ai <вопрос>             задать вопрос локальной модели");
         System.out.println("  java compiler ai fix <файл.java>      получить советы по исправлению ошибок");
         System.out.println("  java compiler check <файл.java>       проверить синтаксис и показать диагностику");
         System.out.println("  java compiler analyze <файл.java> [--tree]  проверить и показать ошибки/советы");
         System.out.println("  java compiler tree <файл.java>        показать структурное дерево и диагностику");
         System.out.println("  java compiler compile <файл.java> [--out <каталог>]  скомпилировать");
+        System.out.println("  Настройки компилятора: каталог вывода, целевая версия Java, предупреждения.");
         System.out.println("  java compiler fix <файл.java>         применить безопасное форматирование и проверить");
         System.out.println("  java compiler analyzers <файл.java>    технический AST-анализ, метрики и диагностика");
         System.out.println("  java compiler classify <файл.java>     определить типы переменных, методов и типов данных");
@@ -1067,7 +1147,7 @@ public class compiler {
         System.out.println("  connect | disconnect | status | help | history | session <номер> | exit  команды интерактивного режима");
         System.out.println("Требуется JDK. Проверяются исходники и скрипты Java с расширением .java.");
         System.out.println("Еще в компиляторе появился ИИ-помощник Duke AI Assistant, который использует локальную модель Ollama. Она не требует платной подписки и работает абсолютно бесплатно. Вы можете задавать вопросы по Java, компиляции, исправлению ошибок, улучшению кода и другое. Для работы с Duke AI Assistant установите локальную модель Ollama. Для этого выполните команду в терминале: ollama pull qwen2.5-coder:7b.");
-        System.out.println("Настройки: переменные DUKE_AI_MODEL и DUKE_AI_ENDPOINT.");
+        System.out.println("Параметры Duke AI: переменные DUKE_AI_MODEL и DUKE_AI_ENDPOINT.");
         System.out.println("Хотите знать больше о нашем компиляторе? Перейдите по ссылке на наш исходный код GitHub компилятора Java");
         System.out.println("----ССЫЛКА НА НАШ РЕПОЗИТОРИЙ GITHUB----");
         System.out.println("https://github.com/Matvey-ai647/Java-Compiler-Scripts-Manager");
@@ -1979,6 +2059,99 @@ public class compiler {
         private String[] columnNames = new String[0];
         private final java.util.ArrayList<Object[]> rows = new java.util.ArrayList<>();
         private String status = "";
+    }
+
+    private static final class CompilerSettings {
+        private String outputDirectory = "out";
+        private String release = "";
+        private boolean lintEnabled = true;
+    }
+
+    private static final class CompilerSettingsDialog {
+        private final JDialog dialog = new JDialog((Frame) null, "Настройки компилятора", true);
+        private final CompilerSettings settings;
+        private final JTextField outputDirectory;
+        private final JTextField release;
+        private final JCheckBox lintEnabled;
+
+        private CompilerSettingsDialog(CompilerSettings settings) {
+            this.settings = settings;
+            outputDirectory = new JTextField(settings.outputDirectory, 28);
+            release = new JTextField(settings.release, 12);
+            lintEnabled = new JCheckBox("Включить предупреждения компилятора (-Xlint:all)",
+                    settings.lintEnabled);
+
+            dialog.setDefaultCloseOperation(JDialog.DISPOSE_ON_CLOSE);
+            dialog.setLayout(new BorderLayout(12, 12));
+            JLabel header = new JLabel("Параметры компиляции");
+            header.setFont(header.getFont().deriveFont(18.0f));
+            JPanel heading = new JPanel(new GridLayout(0, 1, 4, 4));
+            heading.setBorder(BorderFactory.createEmptyBorder(16, 16, 4, 16));
+            heading.add(header);
+            heading.add(new JLabel("Изменения сохраняются для следующих запусков."));
+            dialog.add(heading, BorderLayout.NORTH);
+            dialog.add(createForm(), BorderLayout.CENTER);
+            dialog.add(createButtons(), BorderLayout.SOUTH);
+            dialog.pack();
+            dialog.setMinimumSize(dialog.getSize());
+            dialog.setLocationRelativeTo(null);
+        }
+
+        private static void showDialog(CompilerSettings settings) {
+            new CompilerSettingsDialog(settings).dialog.setVisible(true);
+        }
+
+        private JPanel createForm() {
+            JPanel form = new JPanel(new GridLayout(0, 2, 8, 8));
+            form.setBorder(BorderFactory.createEmptyBorder(8, 16, 12, 16));
+
+            JPanel directoryField = new JPanel(new BorderLayout(6, 0));
+            directoryField.add(outputDirectory, BorderLayout.CENTER);
+            JButton browse = new JButton("Обзор...");
+            browse.addActionListener(event -> chooseOutputDirectory());
+            directoryField.add(browse, BorderLayout.EAST);
+            form.add(new JLabel("Каталог выходных файлов"));
+            form.add(directoryField);
+            form.add(new JLabel("Целевая версия Java"));
+            form.add(release);
+            form.add(new JLabel(""));
+            form.add(lintEnabled);
+            return form;
+        }
+
+        private JPanel createButtons() {
+            JPanel buttons = new JPanel(new FlowLayout(FlowLayout.RIGHT));
+            buttons.setBorder(BorderFactory.createEmptyBorder(0, 12, 12, 12));
+            JButton save = new JButton("Сохранить");
+            save.addActionListener(event -> saveSettings());
+            JButton cancel = new JButton("Отмена");
+            cancel.addActionListener(event -> dialog.dispose());
+            buttons.add(save);
+            buttons.add(cancel);
+            return buttons;
+        }
+
+        private void chooseOutputDirectory() {
+            JFileChooser chooser = new JFileChooser();
+            chooser.setFileSelectionMode(JFileChooser.DIRECTORIES_ONLY);
+            if (chooser.showOpenDialog(dialog) == JFileChooser.APPROVE_OPTION) {
+                outputDirectory.setText(chooser.getSelectedFile().getAbsolutePath());
+            }
+        }
+
+        private void saveSettings() {
+            settings.outputDirectory = outputDirectory.getText().trim();
+            settings.release = release.getText().trim();
+            settings.lintEnabled = lintEnabled.isSelected();
+            try {
+                validateCompilerSettings(settings);
+                saveCompilerSettings(settings);
+                dialog.dispose();
+            } catch (IOException | IllegalArgumentException e) {
+                JOptionPane.showMessageDialog(dialog, e.getMessage(),
+                        "Не удалось сохранить настройки", JOptionPane.ERROR_MESSAGE);
+            }
+        }
     }
 
     private static final class DatabaseConnectionDialog {
