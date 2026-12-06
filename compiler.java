@@ -17,6 +17,9 @@ import java.sql.Connection;
 import java.sql.Driver;
 import java.sql.DriverManager;
 import java.sql.SQLException;
+import java.sql.ResultSet;
+import java.sql.ResultSetMetaData;
+import java.sql.Statement;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
@@ -48,10 +51,12 @@ import javax.swing.JPanel;
 import javax.swing.JPasswordField;
 import javax.swing.JProgressBar;
 import javax.swing.JScrollPane;
+import javax.swing.JTable;
 import javax.swing.JTextArea;
 import javax.swing.JTextField;
 import javax.swing.SwingUtilities;
 import javax.swing.SwingWorker;
+import javax.swing.table.DefaultTableModel;
 import javax.swing.filechooser.FileNameExtensionFilter;
 import java.awt.BorderLayout;
 import java.awt.Color;
@@ -93,7 +98,7 @@ import com.sun.source.util.Trees;
  * Активировать первый выпуск версии 1.0:   java compiler
  */
 public class compiler {
-    private static final String VERSION = "4.19.3";
+    private static final String VERSION = "4.19.5";
     private static final Path ANALYZER_RESULTS = Paths.get("compiler-analyzer-results.txt");
     private static final Path DEBUG_RESULTS = Paths.get("compiler-debug-results.txt");
     private static final Path SESSION_HISTORY = Paths.get(System.getProperty("user.home"),
@@ -105,6 +110,16 @@ public class compiler {
     private static URLClassLoader databaseDriverLoader;
 
     public static void main(String[] args) {
+        if (args.length == 1 && ("cli".equalsIgnoreCase(args[0])
+                || "--cli".equalsIgnoreCase(args[0]))) {
+            try {
+                runShell(null);
+            } catch (IOException e) {
+                System.err.println("Ошибка ввода-вывода: " + e.getMessage());
+                System.exit(2);
+            }
+            return;
+        }
         if (args.length == 0) {
             try {
                 runShell(null);
@@ -275,6 +290,27 @@ public class compiler {
             }
             return 0;
         }
+        if ("sql".equals(command)) {
+            if (databaseConnection == null) {
+                throw new IllegalArgumentException("база данных не подключена. Пожалуйста, подключите базу данных с помощью команды java compilerconnection database.");
+            }
+            if (args.length == 1) {
+                if (GraphicsEnvironment.isHeadless()) {
+                    throw new IllegalArgumentException("SQL-консоль GUI недоступна в безоконной среде. Используйте sql --cli.");
+                }
+                SwingUtilities.invokeLater(SqlConsoleWindow::showWindow);
+                return 0;
+            }
+            if (args.length == 2
+                    && ("cli".equalsIgnoreCase(args[1])
+                    || "--cli".equalsIgnoreCase(args[1])
+                    || "-i".equalsIgnoreCase(args[1]))) {
+                runSqlCli();
+                return 0;
+            }
+            String sql = String.join(" ", Arrays.copyOfRange(args, 1, args.length)).trim();
+            return executeSqlFromShell(sql);
+        }
         if ("connect".equals(command)) {
             connected = true;
             System.out.println("Компилятор подключен.");
@@ -396,6 +432,101 @@ public class compiler {
             }
         }
         return analyze(source, hasOption(args, "--tree"), null);
+    }
+
+    private static void runSqlCli() throws IOException {
+        System.out.println("SQL CLI. Введите SQL-запрос или help, exit для выхода.");
+        try (Scanner scanner = new Scanner(System.in, StandardCharsets.UTF_8.name())) {
+            while (true) {
+                System.out.print("sql> ");
+                if (!scanner.hasNextLine()) {
+                    break;
+                }
+                String sql = scanner.nextLine().trim();
+                if (sql.isEmpty()) {
+                    continue;
+                }
+                if ("exit".equalsIgnoreCase(sql) || "quit".equalsIgnoreCase(sql)
+                        || "\\q".equalsIgnoreCase(sql)) {
+                    break;
+                }
+                if ("help".equalsIgnoreCase(sql) || "\\?".equalsIgnoreCase(sql)) {
+                    System.out.println("Введите SQL-запрос и нажмите Enter.");
+                    System.out.println("Команды: help, exit, quit, \\q.");
+                    continue;
+                }
+                try {
+                    executeSqlFromShell(sql);
+                } catch (IllegalArgumentException e) {
+                    System.out.println("Ошибка: " + e.getMessage());
+                }
+            }
+        }
+    }
+
+    private static int executeSqlFromShell(String sql) {
+        if (sql.isEmpty()) {
+            throw new IllegalArgumentException("укажите SQL-запрос.");
+        }
+        try (Statement statement = databaseConnection.createStatement()) {
+            boolean hasResultSet = statement.execute(sql);
+            int statementIndex = 1;
+            while (true) {
+                if (hasResultSet) {
+                    try (ResultSet resultSet = statement.getResultSet()) {
+                        printResultSet(resultSet, System.out);
+                    }
+                } else {
+                    int updateCount = statement.getUpdateCount();
+                    if (updateCount >= 0) {
+                        System.out.println("Запрос " + statementIndex + ": затронуто строк: " + updateCount);
+                    }
+                }
+                if (!statement.getMoreResults()) {
+                    if (statement.getUpdateCount() == -1) {
+                        break;
+                    }
+                    hasResultSet = false;
+                    statementIndex++;
+                    continue;
+                }
+                hasResultSet = true;
+                statementIndex++;
+                if (statement.getResultSet() == null) {
+                    break;
+                }
+            }
+            return 0;
+        } catch (SQLException e) {
+            throw new IllegalArgumentException("Ошибка выполнения SQL: " + e.getMessage(), e);
+        }
+    }
+
+    private static void printResultSet(ResultSet resultSet, java.io.PrintStream output) throws SQLException {
+        ResultSetMetaData metaData = resultSet.getMetaData();
+        int columnCount = metaData.getColumnCount();
+        StringBuilder header = new StringBuilder();
+        for (int i = 1; i <= columnCount; i++) {
+            if (i > 1) {
+                header.append(" | ");
+            }
+            header.append(metaData.getColumnLabel(i));
+        }
+        output.println(header);
+        output.println("-".repeat(Math.max(1, header.length())));
+        int rowCount = 0;
+        while (resultSet.next() && rowCount < 1000) {
+            StringBuilder row = new StringBuilder();
+            for (int i = 1; i <= columnCount; i++) {
+                if (i > 1) {
+                    row.append(" | ");
+                }
+                row.append(String.valueOf(resultSet.getObject(i)));
+            }
+            output.println(row);
+            rowCount++;
+        }
+        output.println("Строк показано: " + rowCount);
     }
 
     private static Path validateSource(String fileName) {
@@ -909,6 +1040,8 @@ public class compiler {
         System.out.println("Добро пожаловать в компилятор Java Compiler Scripts Manager. Ознакомьтесь как использавать этот компилятор");
         System.out.println("Использование:");
         System.out.println("  java compiler                         интерактивный режим");
+        System.out.println("  java compiler cli                     CLI-режим без графического интерфейса");
+        System.out.println("  java compiler --cli                   CLI-режим без графического интерфейса");
         System.out.println("  java compiler ai                      открыть чат Duke AI Assistant");
         System.out.println("  java compiler ai <вопрос>             задать вопрос локальной модели");
         System.out.println("  java compiler ai fix <файл.java>      получить советы по исправлению ошибок");
@@ -927,6 +1060,9 @@ public class compiler {
         System.out.println("  java compiler debug-results             показать последний отчет Debug-запуска");
         System.out.println("  java compiler history                    показать историю сеансов компилятора");
         System.out.println("  java compiler connection database        открыть подключение к своей базе данных");
+        System.out.println("  java compiler sql                       открыть SQL-консоль");
+        System.out.println("  java compiler sql <запрос>               выполнить SQL-запрос в терминале");
+        System.out.println("  java compiler sql --cli                  открыть интерактивную SQL CLI");
         System.out.println("  java JavaCompilerScriptsManager.compiler session <номер>  открыть сеанс и показать введенные команды");
         System.out.println("  connect | disconnect | status | help | history | session <номер> | exit  команды интерактивного режима");
         System.out.println("Требуется JDK. Проверяются исходники и скрипты Java с расширением .java.");
@@ -1672,6 +1808,177 @@ public class compiler {
         private String getClassifications() {
             return classifications.toString();
         }
+    }
+
+    private static final class SqlConsoleWindow {
+        private final JFrame frame = new JFrame("SQL-консоль");
+        private final JTextArea sqlInput = new JTextArea();
+        private final JTextArea status = new JTextArea();
+        private final JTable resultTable = new JTable(new DefaultTableModel());
+        private final JButton executeButton = new JButton("Выполнить");
+
+        private SqlConsoleWindow() {
+            frame.setDefaultCloseOperation(JFrame.DISPOSE_ON_CLOSE);
+            frame.setLayout(new BorderLayout(8, 8));
+
+            sqlInput.setLineWrap(true);
+            sqlInput.setWrapStyleWord(true);
+            sqlInput.setBorder(BorderFactory.createEmptyBorder(8, 8, 8, 8));
+            JScrollPane sqlScroll = new JScrollPane(sqlInput);
+            sqlScroll.setBorder(BorderFactory.createTitledBorder("SQL-запрос"));
+            sqlScroll.setPreferredSize(new java.awt.Dimension(700, 180));
+
+            JPanel top = new JPanel(new BorderLayout());
+            top.add(sqlScroll, BorderLayout.CENTER);
+
+            JPanel buttons = new JPanel(new FlowLayout(FlowLayout.RIGHT));
+            JButton clearButton = new JButton("Очистить");
+            clearButton.addActionListener(event -> sqlInput.setText(""));
+            executeButton.addActionListener(event -> executeSql());
+            buttons.add(executeButton);
+            buttons.add(clearButton);
+            top.add(buttons, BorderLayout.SOUTH);
+
+            JScrollPane tableScroll = new JScrollPane(resultTable);
+            tableScroll.setBorder(BorderFactory.createTitledBorder("Результат"));
+            status.setEditable(false);
+            status.setRows(3);
+            status.setBorder(BorderFactory.createEmptyBorder(6, 8, 6, 8));
+            JScrollPane statusScroll = new JScrollPane(status);
+            statusScroll.setBorder(BorderFactory.createTitledBorder("Сообщения"));
+            statusScroll.setPreferredSize(new java.awt.Dimension(700, 90));
+
+            JPanel bottom = new JPanel(new BorderLayout(8, 8));
+            bottom.add(tableScroll, BorderLayout.CENTER);
+            bottom.add(statusScroll, BorderLayout.SOUTH);
+
+            frame.add(top, BorderLayout.NORTH);
+            frame.add(bottom, BorderLayout.CENTER);
+            frame.setSize(900, 650);
+            frame.setLocationRelativeTo(null);
+
+            sqlInput.addKeyListener(new java.awt.event.KeyAdapter() {
+                @Override
+                public void keyPressed(java.awt.event.KeyEvent event) {
+                    if (event.getKeyCode() == java.awt.event.KeyEvent.VK_F5) {
+                        executeSql();
+                    }
+                }
+            });
+        }
+
+        private static void showWindow() {
+            new SqlConsoleWindow().frame.setVisible(true);
+        }
+
+        private void executeSql() {
+            String sql = sqlInput.getText().trim();
+            if (sql.isEmpty()) {
+                status.setText("Введите SQL-запрос.");
+                return;
+            }
+            if (databaseConnection == null) {
+                status.setText("База данных не подключена.");
+                return;
+            }
+
+            executeButton.setEnabled(false);
+            status.setText("Выполнение...");
+            SwingWorker<SqlExecutionResult, Void> worker =
+                    new SwingWorker<SqlExecutionResult, Void>() {
+                        @Override
+                        protected SqlExecutionResult doInBackground() throws Exception {
+                            return executeSql(sql);
+                        }
+
+                        @Override
+                        protected void done() {
+                            executeButton.setEnabled(true);
+                            try {
+                                SqlExecutionResult result = get();
+                                DefaultTableModel model = new DefaultTableModel(
+                                        result.rows.toArray(new Object[result.rows.size()][]),
+                                        result.columnNames);
+                                resultTable.setModel(model);
+                                status.setText(result.status);
+                            } catch (InterruptedException e) {
+                                Thread.currentThread().interrupt();
+                                status.setText("Выполнение было прервано.");
+                            } catch (java.util.concurrent.ExecutionException e) {
+                                Throwable cause = e.getCause();
+                                status.setText("Ошибка SQL: "
+                                        + (cause.getMessage() == null
+                                        ? cause.getClass().getSimpleName() : cause.getMessage()));
+                            }
+                        }
+                    };
+            worker.execute();
+        }
+
+        private static SqlExecutionResult executeSql(String sql) throws SQLException {
+            SqlExecutionResult result = new SqlExecutionResult();
+            try (Statement statement = databaseConnection.createStatement()) {
+                boolean hasResultSet = statement.execute(sql);
+                int operation = 1;
+                while (true) {
+                    if (hasResultSet) {
+                        try (ResultSet resultSet = statement.getResultSet()) {
+                            appendResultSet(resultSet, result);
+                        }
+                    } else {
+                        int updateCount = statement.getUpdateCount();
+                        if (updateCount >= 0) {
+                            if (!result.status.isEmpty()) {
+                                result.status += "\n";
+                            }
+                            result.status += "Запрос " + operation + ": затронуто строк: " + updateCount;
+                        }
+                    }
+                    if (!statement.getMoreResults()) {
+                        if (statement.getUpdateCount() == -1) {
+                            break;
+                        }
+                        hasResultSet = false;
+                        operation++;
+                        continue;
+                    }
+                    hasResultSet = true;
+                    operation++;
+                }
+            }
+            if (result.status.isEmpty()) {
+                result.status = "Запрос выполнен.";
+            }
+            return result;
+        }
+
+        private static void appendResultSet(ResultSet resultSet, SqlExecutionResult result)
+                throws SQLException {
+            ResultSetMetaData metaData = resultSet.getMetaData();
+            int columnCount = metaData.getColumnCount();
+            String[] columns = new String[columnCount];
+            for (int i = 0; i < columnCount; i++) {
+                columns[i] = metaData.getColumnLabel(i + 1);
+            }
+            result.columnNames = columns;
+            result.rows.clear();
+            int rowCount = 0;
+            while (resultSet.next() && rowCount < 1000) {
+                Object[] row = new Object[columnCount];
+                for (int i = 0; i < columnCount; i++) {
+                    row[i] = resultSet.getObject(i + 1);
+                }
+                result.rows.add(row);
+                rowCount++;
+            }
+            result.status = "Строк показано: " + rowCount;
+        }
+    }
+
+    private static final class SqlExecutionResult {
+        private String[] columnNames = new String[0];
+        private final java.util.ArrayList<Object[]> rows = new java.util.ArrayList<>();
+        private String status = "";
     }
 
     private static final class DatabaseConnectionDialog {
