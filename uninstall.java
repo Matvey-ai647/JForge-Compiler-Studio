@@ -17,8 +17,8 @@ public class uninstall {
     private static final String INSTALL_DIRECTORY = ".java-compiler-scripts-manager";
 
     public static void main(String[] args) {
-        System.out.println("Java Compiler Scripts Manager Setup Uninstall (JCSM Setup Uninstall)");
-        System.out.println("Добро пожаловать в деинсталлятор компилятора");
+        System.out.println("JForge Compiler Studio Setup Uninstall");
+        System.out.println("Добро пожаловать в центр деинсталяции компилятора JForge Compiler Studio.");
         try {
             if (!confirmUninstall()) {
                 return;
@@ -49,8 +49,9 @@ public class uninstall {
                 public void run() {
                     result[0] = JOptionPane.showOptionDialog(
                             null,
-                            "Вы точно хотите удалить компилятор?",
-                            "Удаление компилятора",
+                            "Если вы удалите компилятор, то сеансы использавания удалятся, и их будет воостановить нельзя. " +
+                                    "Подтвердить удаление?",
+                            "Подтверждение удаления",
                             JOptionPane.YES_NO_OPTION,
                             JOptionPane.QUESTION_MESSAGE,
                             null,
@@ -70,7 +71,7 @@ public class uninstall {
     private static void uninstall(Path installDirectory) throws IOException {
         if (Files.notExists(installDirectory, LinkOption.NOFOLLOW_LINKS)) {
             showProgress(100);
-            System.out.println("Компилятор успешно удалился (он уже отсутствовал).");
+            System.out.println("Компилятор успешно удалился.");
             System.out.println("Результат: папка установки не найдена: " + installDirectory);
             return;
         }
@@ -97,7 +98,7 @@ public class uninstall {
             }
         });
 
-        System.out.println("Удаление Java Compiler Scripts Manager...");
+        System.out.println("Удаление JForge Compiler Studio...");
         final AtomicLong removed = new AtomicLong();
         final long itemCount = total.get();
         Files.walkFileTree(installDirectory, new SimpleFileVisitor<Path>() {
