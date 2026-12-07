@@ -1,4 +1,4 @@
-# Java Compiler with Oracle Database Connection
+# JForge with Oracle Database Connection
 
 This project is a Java-based compiler that connects to a local Oracle database. It provides a framework for compiling Java files and managing diagnostics, along with a sample application demonstrating its functionality.
 
