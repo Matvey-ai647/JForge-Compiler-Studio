@@ -6,6 +6,7 @@ import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.io.PrintStream;
+import java.io.StringReader;
 import java.lang.reflect.InvocationTargetException;
 import java.net.URI;
 import java.net.URL;
@@ -22,10 +23,12 @@ import java.nio.file.StandardCopyOption;
 import java.sql.Connection;
 import java.sql.Driver;
 import java.sql.DriverManager;
+import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.sql.ResultSet;
 import java.sql.ResultSetMetaData;
 import java.sql.Statement;
+import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
@@ -38,6 +41,7 @@ import java.util.Locale;
 import java.util.Properties;
 import java.util.Scanner;
 import java.util.ServiceLoader;
+import java.util.function.Consumer;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
@@ -58,6 +62,7 @@ import javax.swing.JPanel;
 import javax.swing.JPasswordField;
 import javax.swing.JProgressBar;
 import javax.swing.JScrollPane;
+import javax.swing.JSplitPane;
 import javax.swing.JTable;
 import javax.swing.JTextArea;
 import javax.swing.JTextField;
@@ -66,6 +71,7 @@ import javax.swing.SwingWorker;
 import javax.swing.table.DefaultTableModel;
 import javax.swing.filechooser.FileNameExtensionFilter;
 import java.awt.BorderLayout;
+import java.awt.CardLayout;
 import java.awt.Color;
 import java.awt.Component;
 import java.awt.Font;
@@ -112,6 +118,8 @@ public class compiler {
             ".java-compiler-scripts-manager", "compiler.properties");
     private static final Path SESSION_HISTORY = Paths.get(System.getProperty("user.home"),
             ".java-compiler-scripts-manager", "sessions.tsv");
+    private static final Path SESSION_DELETIONS = Paths.get(System.getProperty("user.home"),
+            ".java-compiler-scripts-manager", "sessions.deleted");
     private static final DateTimeFormatter SESSION_DATE_FORMAT =
             DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss").withZone(ZoneId.systemDefault());
     private static boolean connected = true;
@@ -202,7 +210,15 @@ public class compiler {
                         throw new IllegalArgumentException("сеанс №" + sessionNumber + " не найден.");
                     }
                     if (currentSession.number != selectedSession.number) {
-                        saveSession(currentSession);
+                        String warning = saveSession(currentSession);
+                        if (!warning.isEmpty()) {
+                            System.out.println(warning);
+                        }
+                        selectedSession.active = true;
+                        warning = saveSession(selectedSession);
+                        if (!warning.isEmpty()) {
+                            System.out.println(warning);
+                        }
                         currentSession = selectedSession;
                     }
                     printSessionCommands(currentSession);
@@ -225,7 +241,10 @@ public class compiler {
         if (currentSession == null) {
             currentSession = new CompilerSession();
         }
-        saveSession(currentSession);
+        String storageWarning = saveSession(currentSession);
+        if (!storageWarning.isEmpty()) {
+            System.out.println(storageWarning);
+        }
         System.out.println("Сеанс сохранен. История сеансов:");
         showSessionHistory();
     }
@@ -731,7 +750,8 @@ public class compiler {
         }
 
         String sourceText = new String(Files.readAllBytes(source), StandardCharsets.UTF_8).replace("\uFEFF", "");
-        Matcher packageMatcher = Pattern.compile("(?m)^\\s*package\\s+([\\w.]+)\\s*;").matcher(sourceText);
+        Matcher packageMatcher = Pattern.compile("(?m)^\\s*package\\s+([\\w.]+)\\s*;")
+                .matcher(sourceText);
         String className = source.getFileName().toString();
         className = className.substring(0, className.length() - ".java".length());
         if (packageMatcher.find()) {
@@ -1635,6 +1655,52 @@ public class compiler {
     }
 
     private static List<CompilerSession> loadSessions() throws IOException {
+        List<CompilerSession> localSessions = loadLocalSessions();
+        if (databaseConnection == null) {
+            return localSessions;
+        }
+
+        try {
+            ensureSessionTable();
+            List<Integer> deletedNumbers = loadDeletedSessionNumbers();
+            if (!deletedNumbers.isEmpty()) {
+                persistSessionsToDatabase(new ArrayList<CompilerSession>(), deletedNumbers);
+            }
+            List<CompilerSession> databaseSessions = loadDatabaseSessions();
+            CompilerSession localActiveSession = findActiveSession(localSessions);
+            CompilerSession databaseActiveSession = findActiveSession(databaseSessions);
+            if (localActiveSession != null
+                    && (databaseActiveSession == null
+                    || localActiveSession.number != databaseActiveSession.number)
+                    && (databaseActiveSession == null
+                    || localActiveSession.usedAt.isAfter(databaseActiveSession.usedAt))) {
+                for (CompilerSession session : databaseSessions) {
+                    if (session.active) {
+                        session.active = false;
+                        upsertDatabaseSession(session);
+                    }
+                }
+            }
+            boolean synchronizedLocalChanges = false;
+            for (CompilerSession localSession : localSessions) {
+                CompilerSession databaseSession = findSession(databaseSessions, localSession.number);
+                if (databaseSession == null || localSession.usedAt.isAfter(databaseSession.usedAt)) {
+                    upsertDatabaseSession(localSession);
+                    synchronizedLocalChanges = true;
+                }
+            }
+            if (synchronizedLocalChanges) {
+                databaseSessions = loadDatabaseSessions();
+            }
+            writeLocalSessions(databaseSessions);
+            writeDeletedSessionNumbers(new ArrayList<Integer>());
+            return databaseSessions;
+        } catch (SQLException e) {
+            throw new IOException("Не удалось синхронизировать сеансы с Oracle. Локальная копия сохранена.", e);
+        }
+    }
+
+    private static List<CompilerSession> loadLocalSessions() throws IOException {
         List<CompilerSession> sessions = new ArrayList<>();
         if (!Files.exists(SESSION_HISTORY)) {
             return sessions;
@@ -1646,7 +1712,7 @@ public class compiler {
         List<String> lines = Files.readAllLines(SESSION_HISTORY, StandardCharsets.UTF_8);
         for (int i = 0; i < lines.size(); i++) {
             String[] fields = lines.get(i).split("\t", -1);
-            if (fields.length != 4) {
+            if (fields.length != 4 && fields.length != 5) {
                 throw new IOException("повреждена запись истории сеансов в строке " + (i + 1) + ".");
             }
             try {
@@ -1659,24 +1725,31 @@ public class compiler {
                         commands.add(decodeSessionField(encodedCommand));
                     }
                 }
-                sessions.add(new CompilerSession(number, title, usedAt, commands));
+                boolean active = fields.length == 5 && "Y".equals(fields[4]);
+                sessions.add(new CompilerSession(number, title, usedAt, commands, active));
             } catch (IllegalArgumentException e) {
                 throw new IOException("повреждена запись истории сеансов в строке " + (i + 1) + ".", e);
             }
         }
+        List<Integer> deletedNumbers = loadDeletedSessionNumbers();
+        sessions.removeIf(session -> deletedNumbers.contains(session.number));
         return sessions;
     }
 
-    private static void saveSession(CompilerSession session) throws IOException {
-        List<CompilerSession> sessions = loadSessions();
+    private static String saveSession(CompilerSession session) throws IOException {
+        List<CompilerSession> sessions;
+        try {
+            sessions = loadSessions();
+        } catch (IOException e) {
+            if (databaseConnection == null) {
+                throw e;
+            }
+            sessions = loadLocalSessions();
+        }
         CompilerSession existingSession = findSession(sessions, session.number);
         if (session.number == 0) {
-            int nextNumber = 1;
-            for (CompilerSession savedSession : sessions) {
-                nextNumber = Math.max(nextNumber, savedSession.number + 1);
-            }
-            session.number = nextNumber;
-            session.title = "Сеанс компилятора №" + nextNumber;
+            session.number = nextSessionNumber(sessions);
+            session.title = "Сеанс компилятора №" + session.number;
             sessions.add(session);
         } else if (existingSession == null) {
             throw new IOException("не удалось найти сохраняемый сеанс №" + session.number + ".");
@@ -1685,6 +1758,139 @@ public class compiler {
             sessions.set(index, session);
         }
         session.usedAt = Instant.now();
+        session.active = true;
+        for (CompilerSession savedSession : sessions) {
+            if (savedSession.number != session.number) {
+                savedSession.active = false;
+            }
+        }
+        return saveSessionChanges(sessions, new ArrayList<Integer>());
+    }
+
+    private static String saveSessionChanges(List<CompilerSession> sessions, List<Integer> deletedSessionNumbers)
+            throws IOException {
+        int nextNumber = nextSessionNumber(sessions);
+        for (CompilerSession session : sessions) {
+            if (session.number == 0) {
+                session.number = nextNumber++;
+                if (session.title == null || session.title.trim().isEmpty()) {
+                    session.title = "Сеанс компилятора №" + session.number;
+                }
+            }
+        }
+        normalizeActiveSession(sessions);
+
+        List<Integer> allDeletedNumbers = loadDeletedSessionNumbers();
+        for (Integer deletedNumber : deletedSessionNumbers) {
+            if (!allDeletedNumbers.contains(deletedNumber)) {
+                allDeletedNumbers.add(deletedNumber);
+            }
+        }
+        writeDeletedSessionNumbers(allDeletedNumbers);
+        writeLocalSessions(sessions);
+        if (databaseConnection == null) {
+            return "Сеансы сохранены локально; Oracle не подключена. Данные синхронизируются после подключения.";
+        }
+        try {
+            persistSessionsToDatabase(sessions, allDeletedNumbers);
+            writeDeletedSessionNumbers(new ArrayList<Integer>());
+            return "";
+        } catch (SQLException e) {
+            return "Локальная копия сохранена. Oracle недоступна; сеансы будут синхронизированы позже: "
+                    + e.getMessage();
+        }
+    }
+
+    private static int nextSessionNumber(List<CompilerSession> sessions) throws IOException {
+        int nextNumber = 1;
+        for (CompilerSession session : sessions) {
+            nextNumber = Math.max(nextNumber, session.number + 1);
+        }
+        for (Integer deletedNumber : loadDeletedSessionNumbers()) {
+            nextNumber = Math.max(nextNumber, deletedNumber + 1);
+        }
+        return nextNumber;
+    }
+
+    private static List<Integer> loadDeletedSessionNumbers() throws IOException {
+        List<Integer> deletedNumbers = new ArrayList<>();
+        if (!Files.exists(SESSION_DELETIONS)) {
+            return deletedNumbers;
+        }
+        for (String line : Files.readAllLines(SESSION_DELETIONS, StandardCharsets.UTF_8)) {
+            if (line.trim().isEmpty()) {
+                continue;
+            }
+            try {
+                int sessionNumber = Integer.parseInt(line.trim());
+                if (!deletedNumbers.contains(sessionNumber)) {
+                    deletedNumbers.add(sessionNumber);
+                }
+            } catch (NumberFormatException e) {
+                throw new IOException("повреждён список удалённых сеансов.", e);
+            }
+        }
+        return deletedNumbers;
+    }
+
+    private static void writeDeletedSessionNumbers(List<Integer> deletedNumbers) throws IOException {
+        if (deletedNumbers.isEmpty()) {
+            Files.deleteIfExists(SESSION_DELETIONS);
+            return;
+        }
+        Path parent = SESSION_DELETIONS.getParent();
+        Files.createDirectories(parent);
+        List<String> lines = new ArrayList<>();
+        for (Integer deletedNumber : deletedNumbers) {
+            lines.add(Integer.toString(deletedNumber));
+        }
+        Path temporaryFile = Files.createTempFile(parent, "compiler-session-deletions-", ".tmp");
+        try {
+            Files.write(temporaryFile, lines, StandardCharsets.UTF_8);
+            try {
+                Files.move(temporaryFile, SESSION_DELETIONS, StandardCopyOption.ATOMIC_MOVE,
+                        StandardCopyOption.REPLACE_EXISTING);
+            } catch (AtomicMoveNotSupportedException e) {
+                Files.move(temporaryFile, SESSION_DELETIONS, StandardCopyOption.REPLACE_EXISTING);
+            }
+        } finally {
+            Files.deleteIfExists(temporaryFile);
+        }
+    }
+
+    private static CompilerSession findActiveSession(List<CompilerSession> sessions) {
+        for (CompilerSession session : sessions) {
+            if (session.active) {
+                return session;
+            }
+        }
+        return null;
+    }
+
+    private static SessionLoadResult loadSessionsForDialog() throws IOException {
+        try {
+            return new SessionLoadResult(loadSessions(), "");
+        } catch (IOException e) {
+            if (databaseConnection == null) {
+                throw e;
+            }
+            return new SessionLoadResult(loadLocalSessions(),
+                    "Oracle недоступна; отображается локальная копия: " + e.getMessage());
+        }
+    }
+
+    private static void normalizeActiveSession(List<CompilerSession> sessions) {
+        boolean activeFound = false;
+        for (CompilerSession session : sessions) {
+            if (session.active && activeFound) {
+                session.active = false;
+            } else if (session.active) {
+                activeFound = true;
+            }
+        }
+    }
+
+    private static void writeLocalSessions(List<CompilerSession> sessions) throws IOException {
 
         Path parent = SESSION_HISTORY.getParent();
         Files.createDirectories(parent);
@@ -1702,6 +1908,7 @@ public class compiler {
                     }
                     line.append(encodeSessionField(savedSession.commands.get(i)));
                 }
+                line.append('\t').append(savedSession.active ? 'Y' : 'N');
                 lines.add(line.toString());
             }
             Files.write(temporaryFile, lines, StandardCharsets.UTF_8);
@@ -1713,6 +1920,136 @@ public class compiler {
             }
         } finally {
             Files.deleteIfExists(temporaryFile);
+        }
+    }
+
+    private static void ensureSessionTable() throws SQLException {
+        String checkSql = "SELECT COUNT(*) FROM USER_TABLES WHERE TABLE_NAME = ?";
+        try (PreparedStatement statement = databaseConnection.prepareStatement(checkSql)) {
+            statement.setString(1, "JFORGE_COMPILER_SESSIONS");
+            try (ResultSet result = statement.executeQuery()) {
+                result.next();
+                if (result.getInt(1) > 0) {
+                    return;
+                }
+            }
+        }
+        String createSql = "CREATE TABLE JFORGE_COMPILER_SESSIONS ("
+                + "SESSION_NUMBER NUMBER(10) PRIMARY KEY, "
+                + "TITLE VARCHAR2(500 CHAR) NOT NULL, "
+                + "USED_AT TIMESTAMP NOT NULL, "
+                + "COMMANDS CLOB NOT NULL, "
+                + "IS_ACTIVE CHAR(1) DEFAULT 'N' NOT NULL "
+                + "CHECK (IS_ACTIVE IN ('Y', 'N')))";
+        try (Statement statement = databaseConnection.createStatement()) {
+            statement.executeUpdate(createSql);
+        }
+    }
+
+    private static List<CompilerSession> loadDatabaseSessions() throws SQLException, IOException {
+        List<CompilerSession> sessions = new ArrayList<>();
+        String sql = "SELECT SESSION_NUMBER, TITLE, USED_AT, COMMANDS, IS_ACTIVE "
+                + "FROM JFORGE_COMPILER_SESSIONS ORDER BY SESSION_NUMBER";
+        try (Statement statement = databaseConnection.createStatement();
+                ResultSet result = statement.executeQuery(sql)) {
+            while (result.next()) {
+                Timestamp usedAt = result.getTimestamp("USED_AT");
+                sessions.add(new CompilerSession(result.getInt("SESSION_NUMBER"),
+                        result.getString("TITLE"), usedAt.toInstant(),
+                        decodeStoredCommands(result.getString("COMMANDS")),
+                        "Y".equals(result.getString("IS_ACTIVE"))));
+            }
+        }
+        return sessions;
+    }
+
+    private static List<String> decodeStoredCommands(String storedCommands) throws IOException {
+        List<String> commands = new ArrayList<>();
+        if (storedCommands == null || storedCommands.isEmpty() || "~".equals(storedCommands)) {
+            return commands;
+        }
+        String[] encodedCommands = storedCommands.split("\\n", -1);
+        try {
+            for (String encodedCommand : encodedCommands) {
+                commands.add(decodeSessionField(encodedCommand));
+            }
+        } catch (IllegalArgumentException e) {
+            throw new IOException("поврежден список команд сеанса в таблице Oracle.", e);
+        }
+        return commands;
+    }
+
+    private static String encodeStoredCommands(List<String> commands) {
+        if (commands.isEmpty()) {
+            return "~";
+        }
+        StringBuilder storedCommands = new StringBuilder();
+        for (String command : commands) {
+            if (storedCommands.length() > 0) {
+                storedCommands.append('\n');
+            }
+            storedCommands.append(encodeSessionField(command));
+        }
+        return storedCommands.toString();
+    }
+
+    private static void upsertDatabaseSession(CompilerSession session) throws SQLException {
+        String encodedCommands = encodeStoredCommands(session.commands);
+        String updateSql = "UPDATE JFORGE_COMPILER_SESSIONS "
+                + "SET TITLE = ?, USED_AT = ?, COMMANDS = ?, IS_ACTIVE = ? WHERE SESSION_NUMBER = ?";
+        try (PreparedStatement statement = databaseConnection.prepareStatement(updateSql)) {
+            statement.setString(1, session.title);
+            statement.setTimestamp(2, Timestamp.from(session.usedAt));
+            statement.setCharacterStream(3, new StringReader(encodedCommands), encodedCommands.length());
+            statement.setString(4, session.active ? "Y" : "N");
+            statement.setInt(5, session.number);
+            if (statement.executeUpdate() > 0) {
+                return;
+            }
+        }
+
+        String insertSql = "INSERT INTO JFORGE_COMPILER_SESSIONS "
+                + "(SESSION_NUMBER, TITLE, USED_AT, COMMANDS, IS_ACTIVE) VALUES (?, ?, ?, ?, ?)";
+        try (PreparedStatement statement = databaseConnection.prepareStatement(insertSql)) {
+            statement.setInt(1, session.number);
+            statement.setString(2, session.title);
+            statement.setTimestamp(3, Timestamp.from(session.usedAt));
+            statement.setCharacterStream(4, new StringReader(encodedCommands), encodedCommands.length());
+            statement.setString(5, session.active ? "Y" : "N");
+            statement.executeUpdate();
+        }
+    }
+
+    private static void persistSessionsToDatabase(List<CompilerSession> sessions, List<Integer> deletedNumbers)
+            throws SQLException {
+        ensureSessionTable();
+        boolean originalAutoCommit = databaseConnection.getAutoCommit();
+        try {
+            if (originalAutoCommit) {
+                databaseConnection.setAutoCommit(false);
+            }
+            for (Integer sessionNumber : deletedNumbers) {
+                try (PreparedStatement statement = databaseConnection.prepareStatement(
+                        "DELETE FROM JFORGE_COMPILER_SESSIONS WHERE SESSION_NUMBER = ?")) {
+                    statement.setInt(1, sessionNumber);
+                    statement.executeUpdate();
+                }
+            }
+            for (CompilerSession session : sessions) {
+                upsertDatabaseSession(session);
+            }
+            databaseConnection.commit();
+        } catch (SQLException e) {
+            try {
+                databaseConnection.rollback();
+            } catch (SQLException rollbackError) {
+                e.addSuppressed(rollbackError);
+            }
+            throw e;
+        } finally {
+            if (originalAutoCommit) {
+                databaseConnection.setAutoCommit(true);
+            }
         }
     }
 
@@ -1766,17 +2103,39 @@ public class compiler {
         private String title;
         private Instant usedAt;
         private final List<String> commands;
+        private boolean active;
 
         private CompilerSession() {
-            this(0, "", Instant.now(), new ArrayList<>());
+            this(0, "", Instant.now(), new ArrayList<>(), false);
         }
 
-        private CompilerSession(int number, String title, Instant usedAt, List<String> commands) {
+        private CompilerSession(int number, String title, Instant usedAt, List<String> commands,
+                boolean active) {
             this.number = number;
             this.title = title;
             this.usedAt = usedAt;
             this.commands = commands;
+            this.active = active;
         }
+    }
+
+    private static final class SessionLoadResult {
+        private final List<CompilerSession> sessions;
+        private final String warning;
+
+        private SessionLoadResult(List<CompilerSession> sessions, String warning) {
+            this.sessions = sessions;
+            this.warning = warning;
+        }
+    }
+
+    private static List<CompilerSession> copySessions(List<CompilerSession> sessions) {
+        List<CompilerSession> copies = new ArrayList<>();
+        for (CompilerSession session : sessions) {
+            copies.add(new CompilerSession(session.number, session.title, session.usedAt,
+                    new ArrayList<>(session.commands), session.active));
+        }
+        return copies;
     }
 
     private static final class GuiSwingWindow {
@@ -1799,6 +2158,15 @@ public class compiler {
         }
 
         private void show() {
+            try {
+                CompilerSession activeSession = findActiveSession(loadLocalSessions());
+                if (activeSession != null) {
+                    currentSession = activeSession;
+                }
+            } catch (IOException e) {
+                appendOutput("Ошибка загрузки активного сеанса: " + e.getMessage()
+                        + System.lineSeparator());
+            }
             frame.setVisible(true);
             commandField.requestFocusInWindow();
         }
@@ -1820,8 +2188,8 @@ public class compiler {
             JLabel title = new JLabel("Режим GUI Swing");
             title.setForeground(Color.WHITE);
             title.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 25));
-            JLabel subtitle = new JLabel("<html><div style='width: 900px;'>Вы перешли в режим GUI Swing, "
-                    + "в этом режиме вы можете пользоваться консолью, интеграцию с Maven и Gradle, "
+            JLabel subtitle = new JLabel("<html><div style='width: 900px;'>Вы перешли в режим GUI Swing. "
+                    + "В этом режиме вы можете пользоваться консолью, интеграцию с Maven и Gradle, "
                     + "полными режимами, режим интерактивной консоли и другое.</div></html>");
             subtitle.setForeground(new Color(220, 229, 241));
             subtitle.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 14));
@@ -1839,6 +2207,8 @@ public class compiler {
             addToolbarButton(toolbar, "Maven", () -> requestBuildToolCommand("maven"));
             addToolbarButton(toolbar, "Gradle", () -> requestBuildToolCommand("gradle"));
             addToolbarButton(toolbar, "Настройки", () -> setCommand("settings"));
+            addToolbarButton(toolbar, "SQL-консоль", this::openSqlConsole);
+            addToolbarButton(toolbar, "Сеансы использования", this::showSessionManager);
             addToolbarButton(toolbar, "Очистить", () -> console.setText(""));
             addToolbarButton(toolbar, "Выйти из GUI Swing", this::requestExit);
 
@@ -1898,6 +2268,22 @@ public class compiler {
             toolbar.add(button);
         }
 
+        private void openSqlConsole() {
+            if (databaseConnection == null) {
+                statusLabel.setText("База данных не подключена");
+                int answer = JOptionPane.showConfirmDialog(frame,
+                        "База данных не подключена. Открыть настройки подключения?",
+                        "SQL-консоль",
+                        JOptionPane.YES_NO_OPTION,
+                        JOptionPane.QUESTION_MESSAGE);
+                if (answer == JOptionPane.YES_OPTION) {
+                    DatabaseConnectionDialog.showDialog();
+                }
+                return;
+            }
+            SwingUtilities.invokeLater(SqlConsoleWindow::showWindow);
+        }
+
         private void setCommand(String command) {
             commandField.setText(command);
             submitCommand();
@@ -1928,6 +2314,62 @@ public class compiler {
                 commandField.setText("packages " + tool + " " + buildCommand.trim());
                 submitCommand();
             }
+        }
+
+        private void showSessionManager() {
+            if (commandRunning) {
+                JOptionPane.showMessageDialog(frame, "Дождитесь завершения текущей команды.",
+                        "Команда выполняется", JOptionPane.INFORMATION_MESSAGE);
+                return;
+            }
+            commandRunning = true;
+            runButton.setEnabled(false);
+            commandField.setEnabled(false);
+            statusLabel.setText("Сохраняется текущий сеанс...");
+            SwingWorker<String, Void> worker = new SwingWorker<String, Void>() {
+                @Override
+                protected String doInBackground() throws IOException {
+                    if (currentSession.number == 0 && currentSession.commands.isEmpty()) {
+                        return "";
+                    }
+                    return saveSession(currentSession);
+                }
+
+                @Override
+                protected void done() {
+                    try {
+                        String warning = get();
+                        if (!warning.isEmpty()) {
+                            JOptionPane.showMessageDialog(frame, warning,
+                                    "Локальное сохранение", JOptionPane.WARNING_MESSAGE);
+                        }
+                        new SessionManagerDialog(frame, selectedSession -> {
+                            currentSession = selectedSession == null
+                                    ? new CompilerSession() : selectedSession;
+                            if (selectedSession != null) {
+                                appendOutput("Используется сеанс «" + selectedSession.title + "» №"
+                                        + selectedSession.number + System.lineSeparator());
+                            }
+                        }).showDialog();
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        JOptionPane.showMessageDialog(frame, "Сохранение сеанса прервано.",
+                                "Ошибка сохранения", JOptionPane.ERROR_MESSAGE);
+                    } catch (ExecutionException e) {
+                        Throwable cause = e.getCause();
+                        JOptionPane.showMessageDialog(frame,
+                                cause == null ? e.getMessage() : cause.getMessage(),
+                                "Ошибка сохранения", JOptionPane.ERROR_MESSAGE);
+                    } finally {
+                        commandRunning = false;
+                        runButton.setEnabled(true);
+                        commandField.setEnabled(true);
+                        commandField.requestFocusInWindow();
+                        statusLabel.setText("Готово");
+                    }
+                }
+            };
+            worker.execute();
         }
 
         private void submitCommand() {
@@ -2036,7 +2478,15 @@ public class compiler {
                 throw new IllegalArgumentException("сеанс №" + sessionNumber + " не найден.");
             }
             if (currentSession.number != selectedSession.number) {
-                saveSession(currentSession);
+                String warning = saveSession(currentSession);
+                if (!warning.isEmpty()) {
+                    System.out.println(warning);
+                }
+                selectedSession.active = true;
+                warning = saveSession(selectedSession);
+                if (!warning.isEmpty()) {
+                    System.out.println(warning);
+                }
                 currentSession = selectedSession;
             }
             printSessionCommands(currentSession);
@@ -2056,7 +2506,11 @@ public class compiler {
                 return;
             }
             try {
-                saveSession(currentSession);
+                String warning = saveSession(currentSession);
+                if (!warning.isEmpty()) {
+                    JOptionPane.showMessageDialog(frame, warning,
+                            "Локальное сохранение", JOptionPane.WARNING_MESSAGE);
+                }
                 frame.dispose();
             } catch (IOException e) {
                 JOptionPane.showMessageDialog(frame, "Не удалось сохранить сеанс: " + e.getMessage(),
@@ -2070,6 +2524,574 @@ public class compiler {
             }
             console.append(text);
             console.setCaretPosition(console.getDocument().getLength());
+        }
+    }
+
+    private static final class SessionManagerDialog {
+        private final JDialog dialog;
+        private final Consumer<CompilerSession> onSaved;
+        private final SessionTableModel tableModel = new SessionTableModel();
+        private final JTable sessionsTable = new JTable(tableModel);
+        private final JPanel sessionCards = new JPanel(new CardLayout());
+        private final JTextArea sessionDetails = new JTextArea();
+        private final JLabel statusLabel = new JLabel("Загрузка сеансов...");
+        private final JButton renameButton = new JButton("Переименовать");
+        private final JButton deleteButton = new JButton("Удалить");
+        private final JButton saveButton = new JButton("Сохранить изменения");
+        private final JButton oracleButton = new JButton("Подключить Oracle");
+        private final List<Integer> deletedSessionNumbers = new ArrayList<>();
+        private final List<JButton> managementButtons = new ArrayList<>();
+        private boolean dirty;
+        private boolean busy;
+
+        private SessionManagerDialog(JFrame owner, Consumer<CompilerSession> onSaved) {
+            this.dialog = new JDialog(owner, "Сеансы использования", true);
+            this.onSaved = onSaved;
+            buildDialog();
+        }
+
+        private void showDialog() {
+            loadSessionsAsync();
+            dialog.setVisible(true);
+        }
+
+        private void buildDialog() {
+            dialog.setDefaultCloseOperation(JDialog.DO_NOTHING_ON_CLOSE);
+            dialog.setSize(1120, 720);
+            dialog.setMinimumSize(new java.awt.Dimension(900, 580));
+            dialog.setLocationRelativeTo(dialog.getOwner());
+
+            JPanel root = new JPanel(new BorderLayout(12, 12));
+            root.setBorder(BorderFactory.createEmptyBorder(18, 18, 14, 18));
+            root.setBackground(new Color(242, 245, 249));
+
+            JPanel header = new JPanel();
+            header.setLayout(new BoxLayout(header, BoxLayout.Y_AXIS));
+            header.setBackground(new Color(30, 45, 68));
+            header.setBorder(BorderFactory.createEmptyBorder(16, 20, 16, 20));
+            JLabel title = new JLabel("Сеансы использования");
+            title.setForeground(Color.WHITE);
+            title.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 24));
+            JLabel subtitle = new JLabel("Здесь хранятся сеансы использования компилятора JForge");
+            subtitle.setForeground(new Color(220, 229, 241));
+            subtitle.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 14));
+            subtitle.setBorder(BorderFactory.createEmptyBorder(7, 0, 0, 0));
+            header.add(title);
+            header.add(subtitle);
+
+            JPanel detailsPanel = new JPanel(new BorderLayout(0, 10));
+            detailsPanel.setBackground(Color.WHITE);
+            detailsPanel.setBorder(BorderFactory.createCompoundBorder(
+                    BorderFactory.createLineBorder(new Color(210, 218, 228)),
+                    BorderFactory.createEmptyBorder(14, 14, 14, 14)));
+            JLabel detailsTitle = new JLabel("Информация о выбранном сеансе");
+            detailsTitle.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 15));
+            sessionDetails.setEditable(false);
+            sessionDetails.setLineWrap(true);
+            sessionDetails.setWrapStyleWord(true);
+            sessionDetails.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 13));
+            sessionDetails.setBackground(Color.WHITE);
+            sessionDetails.setText("Выберите сеанс в таблице.");
+            detailsPanel.add(detailsTitle, BorderLayout.NORTH);
+            detailsPanel.add(new JScrollPane(sessionDetails), BorderLayout.CENTER);
+
+            JPanel leftPanel = new JPanel(new BorderLayout(0, 12));
+            leftPanel.setOpaque(false);
+            leftPanel.add(detailsPanel, BorderLayout.CENTER);
+            JPanel sessionActions = new JPanel(new GridLayout(1, 2, 8, 0));
+            sessionActions.setOpaque(false);
+            JButton cancelButton = new JButton("Отмена");
+            saveButton.setEnabled(false);
+            renameButton.setEnabled(false);
+            deleteButton.setEnabled(false);
+            saveButton.addActionListener(event -> saveChanges());
+            cancelButton.addActionListener(event -> cancelChanges());
+            sessionActions.add(saveButton);
+            sessionActions.add(cancelButton);
+            leftPanel.add(sessionActions, BorderLayout.SOUTH);
+
+            JPanel sessionToolbar = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 6));
+            sessionToolbar.setBackground(root.getBackground());
+            addManagementButton(sessionToolbar, "Создать сеанс", this::createSession);
+            addManagementButton(sessionToolbar, renameButton, this::renameSelectedSession);
+            addManagementButton(sessionToolbar, deleteButton, this::deleteSelectedSession);
+            addManagementButton(sessionToolbar, "Обновить список", this::refreshSessions);
+            oracleButton.setText(databaseConnection == null ? "Подключить Oracle" : "Oracle подключена");
+            oracleButton.setEnabled(databaseConnection == null);
+            addManagementButton(sessionToolbar, oracleButton, this::connectOracle);
+
+            sessionsTable.setFillsViewportHeight(true);
+            sessionsTable.setRowHeight(26);
+            sessionsTable.setSelectionMode(javax.swing.ListSelectionModel.SINGLE_SELECTION);
+            sessionsTable.getColumnModel().getColumn(0).setPreferredWidth(42);
+            sessionsTable.getColumnModel().getColumn(1).setPreferredWidth(180);
+            sessionsTable.getColumnModel().getColumn(2).setPreferredWidth(75);
+            sessionsTable.getColumnModel().getColumn(3).setPreferredWidth(95);
+            sessionsTable.getColumnModel().getColumn(4).setPreferredWidth(85);
+            sessionsTable.getColumnModel().getColumn(5).setPreferredWidth(125);
+            sessionsTable.getSelectionModel().addListSelectionListener(event -> {
+                if (!event.getValueIsAdjusting()) {
+                    updateSelectedSessionDetails();
+                }
+            });
+
+            JPanel emptyState = new JPanel(new BorderLayout());
+            emptyState.setBackground(Color.WHITE);
+            JLabel noSessions = new JLabel("Нет сеансов", JLabel.CENTER);
+            noSessions.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 16));
+            emptyState.add(noSessions, BorderLayout.CENTER);
+            sessionCards.add(emptyState, "empty");
+            sessionCards.add(new JScrollPane(sessionsTable), "table");
+
+            JPanel rightPanel = new JPanel(new BorderLayout(0, 6));
+            rightPanel.setOpaque(false);
+            rightPanel.add(sessionToolbar, BorderLayout.NORTH);
+            rightPanel.add(sessionCards, BorderLayout.CENTER);
+            JSplitPane splitPane = new JSplitPane(JSplitPane.HORIZONTAL_SPLIT, leftPanel, rightPanel);
+            splitPane.setResizeWeight(0.32);
+            splitPane.setDividerLocation(340);
+            splitPane.setBorder(null);
+
+            statusLabel.setBorder(BorderFactory.createEmptyBorder(3, 2, 0, 2));
+            root.add(header, BorderLayout.NORTH);
+            root.add(splitPane, BorderLayout.CENTER);
+            root.add(statusLabel, BorderLayout.SOUTH);
+            dialog.setContentPane(root);
+
+            dialog.addWindowListener(new WindowAdapter() {
+                @Override
+                public void windowClosing(WindowEvent event) {
+                    cancelChanges();
+                }
+            });
+        }
+
+        private void addManagementButton(JPanel toolbar, String label, Runnable action) {
+            addManagementButton(toolbar, new JButton(label), action);
+        }
+
+        private void addManagementButton(JPanel toolbar, JButton button, Runnable action) {
+            button.addActionListener(event -> action.run());
+            toolbar.add(button);
+            managementButtons.add(button);
+        }
+
+        private void loadSessionsAsync() {
+            setBusy(true, "Загрузка сеансов...");
+            SwingWorker<SessionLoadResult, Void> worker = new SwingWorker<SessionLoadResult, Void>() {
+                @Override
+                protected SessionLoadResult doInBackground() throws IOException {
+                    return loadSessionsForDialog();
+                }
+
+                @Override
+                protected void done() {
+                    try {
+                        SessionLoadResult result = get();
+                        tableModel.setSessions(result.sessions);
+                        dirty = false;
+                        deletedSessionNumbers.clear();
+                        updateEmptyState();
+                        selectInitialRow();
+                        statusLabel.setText(result.warning.isEmpty()
+                                ? (databaseConnection == null
+                                ? "Локальное хранилище; Oracle не подключена."
+                                : "Сеансы синхронизированы с Oracle.")
+                                : result.warning);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        showLoadError("Загрузка списка сеансов прервана.");
+                    } catch (ExecutionException e) {
+                        Throwable cause = e.getCause();
+                        showLoadError(cause == null ? e.getMessage() : cause.getMessage());
+                    } finally {
+                        setBusy(false, statusLabel.getText());
+                        updateButtons();
+                    }
+                }
+            };
+            worker.execute();
+        }
+
+        private void selectInitialRow() {
+            if (tableModel.getRowCount() == 0) {
+                updateSelectedSessionDetails();
+                return;
+            }
+            int activeRow = tableModel.findActiveRow();
+            sessionsTable.setRowSelectionInterval(activeRow < 0 ? 0 : activeRow,
+                    activeRow < 0 ? 0 : activeRow);
+        }
+
+        private void updateEmptyState() {
+            CardLayout layout = (CardLayout) sessionCards.getLayout();
+            if (tableModel.getRowCount() == 0) {
+                layout.show(sessionCards, "empty");
+            } else {
+                layout.show(sessionCards, "table");
+            }
+            updateButtons();
+        }
+
+        private void updateSelectedSessionDetails() {
+            int selectedRow = sessionsTable.getSelectedRow();
+            if (selectedRow < 0 || tableModel.getRowCount() == 0) {
+                sessionDetails.setText(tableModel.getRowCount() == 0
+                        ? "Нет сеансов для отображения." : "Выберите сеанс в таблице.");
+                updateButtons();
+                return;
+            }
+            CompilerSession session = tableModel.getSession(sessionsTable.convertRowIndexToModel(selectedRow));
+            StringBuilder details = new StringBuilder();
+            details.append("Название: ").append(session.title)
+                    .append("\nНомер: ").append(session.number)
+                    .append("\nДата: ").append(SESSION_DATE_FORMAT.withZone(ZoneId.systemDefault())
+                            .format(session.usedAt).substring(0, 10))
+                    .append("\nВремя: ").append(SESSION_DATE_FORMAT.format(session.usedAt).substring(11))
+                    .append("\nИспользуется: ").append(session.active ? "Да" : "Нет")
+                    .append("\n\nКоманды сеанса:");
+            if (session.commands.isEmpty()) {
+                details.append("\nКоманд пока нет.");
+            } else {
+                for (String command : session.commands) {
+                    details.append("\n• ").append(command);
+                }
+            }
+            sessionDetails.setText(details.toString());
+            sessionDetails.setCaretPosition(0);
+            updateButtons();
+        }
+
+        private void updateButtons() {
+            boolean hasSelection = sessionsTable.getSelectedRow() >= 0
+                    && tableModel.getRowCount() > 0;
+            renameButton.setEnabled(!busy && hasSelection);
+            deleteButton.setEnabled(!busy && hasSelection);
+            saveButton.setEnabled(!busy && dirty);
+            for (JButton button : managementButtons) {
+                button.setEnabled(!busy);
+            }
+            renameButton.setEnabled(!busy && hasSelection);
+            deleteButton.setEnabled(!busy && hasSelection);
+            saveButton.setEnabled(!busy && dirty);
+        }
+
+        private void createSession() {
+            CompilerSession session = new CompilerSession();
+            session.title = "Новый сеанс";
+            if (tableModel.findActiveRow() < 0) {
+                session.active = true;
+            }
+            tableModel.addSession(session);
+            dirty = true;
+            updateEmptyState();
+            int row = tableModel.getRowCount() - 1;
+            sessionsTable.setRowSelectionInterval(row, row);
+        }
+
+        private void renameSelectedSession() {
+            CompilerSession session = getSelectedSession();
+            if (session == null) {
+                return;
+            }
+            String title = JOptionPane.showInputDialog(dialog, "Введите новое название сеанса:",
+                    session.title);
+            if (title == null) {
+                return;
+            }
+            if (title.trim().isEmpty()) {
+                JOptionPane.showMessageDialog(dialog, "Название сеанса не может быть пустым.",
+                        "Некорректное название", JOptionPane.WARNING_MESSAGE);
+                return;
+            }
+            session.title = title.trim();
+            session.usedAt = Instant.now();
+            dirty = true;
+            tableModel.refreshSession(sessionsTable.convertRowIndexToModel(sessionsTable.getSelectedRow()));
+            updateSelectedSessionDetails();
+        }
+
+        private void deleteSelectedSession() {
+            int selectedRow = sessionsTable.getSelectedRow();
+            CompilerSession session = getSelectedSession();
+            if (session == null) {
+                return;
+            }
+            int answer = JOptionPane.showConfirmDialog(dialog,
+                    "Удалить сеанс «" + session.title + "» №" + session.number + "?",
+                    "Удаление сеанса", JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE);
+            if (answer != JOptionPane.YES_OPTION) {
+                return;
+            }
+            if (session.number > 0) {
+                deletedSessionNumbers.add(session.number);
+            }
+            tableModel.removeSession(sessionsTable.convertRowIndexToModel(selectedRow));
+            dirty = true;
+            updateEmptyState();
+            if (tableModel.getRowCount() > 0) {
+                int nextRow = Math.min(selectedRow, tableModel.getRowCount() - 1);
+                if (tableModel.findActiveRow() < 0) {
+                    tableModel.setValueAt(Boolean.TRUE, nextRow, 5);
+                }
+                sessionsTable.setRowSelectionInterval(nextRow, nextRow);
+            } else {
+                updateSelectedSessionDetails();
+            }
+        }
+
+        private void refreshSessions() {
+            if (dirty) {
+                int answer = JOptionPane.showConfirmDialog(dialog,
+                        "Отменить несохранённые изменения и обновить список?",
+                        "Обновление сеансов", JOptionPane.YES_NO_OPTION, JOptionPane.QUESTION_MESSAGE);
+                if (answer != JOptionPane.YES_OPTION) {
+                    return;
+                }
+            }
+            loadSessionsAsync();
+        }
+
+        private void connectOracle() {
+            if (databaseConnection == null) {
+                DatabaseConnectionDialog.showDialog();
+            }
+            if (databaseConnection != null) {
+                oracleButton.setText("Oracle подключена");
+                oracleButton.setEnabled(false);
+                refreshSessions();
+            }
+        }
+
+        private void saveChanges() {
+            if (!dirty || busy) {
+                return;
+            }
+            List<CompilerSession> sessionsToSave = copySessions(tableModel.sessions);
+            for (CompilerSession session : sessionsToSave) {
+                if (session.active) {
+                    session.usedAt = Instant.now();
+                }
+            }
+            List<Integer> deletedNumbers = new ArrayList<>(deletedSessionNumbers);
+            setBusy(true, "Сохранение изменений...");
+            SwingWorker<SessionSaveResult, Void> worker = new SwingWorker<SessionSaveResult, Void>() {
+                @Override
+                protected SessionSaveResult doInBackground() throws IOException {
+                    String saveWarning = saveSessionChanges(sessionsToSave, deletedNumbers);
+                    SessionLoadResult loadResult = loadSessionsForDialog();
+                    String warning = saveWarning;
+                    if (!loadResult.warning.isEmpty()) {
+                        warning = warning.isEmpty() ? loadResult.warning : warning + " " + loadResult.warning;
+                    }
+                    return new SessionSaveResult(loadResult.sessions, warning);
+                }
+
+                @Override
+                protected void done() {
+                    try {
+                        SessionSaveResult result = get();
+                        tableModel.setSessions(result.sessions);
+                        dirty = false;
+                        deletedSessionNumbers.clear();
+                        updateEmptyState();
+                        selectInitialRow();
+                        statusLabel.setText(result.warning.isEmpty()
+                                ? "Изменения сохранены."
+                                : result.warning);
+                        if (!result.warning.isEmpty()) {
+                            JOptionPane.showMessageDialog(dialog, result.warning,
+                                    "Сохранение сеансов", JOptionPane.WARNING_MESSAGE);
+                        }
+                        CompilerSession activeSession = null;
+                        for (CompilerSession session : result.sessions) {
+                            if (session.active) {
+                                activeSession = session;
+                                break;
+                            }
+                        }
+                        onSaved.accept(activeSession);
+                        dialog.dispose();
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        JOptionPane.showMessageDialog(dialog, "Сохранение было прервано.",
+                                "Ошибка сохранения", JOptionPane.ERROR_MESSAGE);
+                    } catch (ExecutionException e) {
+                        Throwable cause = e.getCause();
+                        JOptionPane.showMessageDialog(dialog,
+                                cause == null ? e.getMessage() : cause.getMessage(),
+                                "Ошибка сохранения", JOptionPane.ERROR_MESSAGE);
+                    } finally {
+                        setBusy(false, statusLabel.getText());
+                        updateButtons();
+                    }
+                }
+            };
+            worker.execute();
+        }
+
+        private void cancelChanges() {
+            if (busy) {
+                return;
+            }
+            if (dirty) {
+                int answer = JOptionPane.showConfirmDialog(dialog,
+                        "Отменить все несохранённые изменения?",
+                        "Отмена изменений", JOptionPane.YES_NO_OPTION, JOptionPane.QUESTION_MESSAGE);
+                if (answer != JOptionPane.YES_OPTION) {
+                    return;
+                }
+            }
+            dialog.dispose();
+        }
+
+        private CompilerSession getSelectedSession() {
+            int selectedRow = sessionsTable.getSelectedRow();
+            if (selectedRow < 0) {
+                return null;
+            }
+            return tableModel.getSession(sessionsTable.convertRowIndexToModel(selectedRow));
+        }
+
+        private void setBusy(boolean busy, String status) {
+            this.busy = busy;
+            statusLabel.setText(status);
+            sessionsTable.setEnabled(!busy);
+            updateButtons();
+        }
+
+        private void showLoadError(String message) {
+            statusLabel.setText("Не удалось загрузить сеансы.");
+            JOptionPane.showMessageDialog(dialog, message, "Ошибка загрузки",
+                    JOptionPane.ERROR_MESSAGE);
+        }
+
+        private final class SessionTableModel extends DefaultTableModel {
+            private final String[] columnNames = {
+                "№", "Название", "Номер", "Дата", "Время", "Использовать сеанс"
+            };
+            private final List<CompilerSession> sessions = new ArrayList<>();
+
+            private SessionTableModel() {
+                super();
+            }
+
+            @Override
+            public int getRowCount() {
+                return sessions == null ? 0 : sessions.size();
+            }
+
+            @Override
+            public int getColumnCount() {
+                return columnNames.length;
+            }
+
+            @Override
+            public String getColumnName(int column) {
+                return columnNames[column];
+            }
+
+            @Override
+            public Class<?> getColumnClass(int column) {
+                if (column == 0 || column == 2) {
+                    return Integer.class;
+                }
+                if (column == 5) {
+                    return Boolean.class;
+                }
+                return String.class;
+            }
+
+            @Override
+            public boolean isCellEditable(int row, int column) {
+                return column == 5 && !busy;
+            }
+
+            @Override
+            public Object getValueAt(int row, int column) {
+                CompilerSession session = sessions.get(row);
+                switch (column) {
+                    case 0:
+                        return row + 1;
+                    case 1:
+                        return session.title;
+                    case 2:
+                        return session.number == 0 ? null : session.number;
+                    case 3:
+                        return DateTimeFormatter.ofPattern("yyyy-MM-dd")
+                                .withZone(ZoneId.systemDefault()).format(session.usedAt);
+                    case 4:
+                        return DateTimeFormatter.ofPattern("HH:mm:ss")
+                                .withZone(ZoneId.systemDefault()).format(session.usedAt);
+                    case 5:
+                        return session.active;
+                    default:
+                        throw new IndexOutOfBoundsException("неизвестный столбец: " + column);
+                }
+            }
+
+            @Override
+            public void setValueAt(Object value, int row, int column) {
+                if (column != 5 || row < 0 || row >= sessions.size()) {
+                    return;
+                }
+                boolean active = Boolean.TRUE.equals(value);
+                if (!active && sessions.get(row).active) {
+                    return;
+                }
+                for (CompilerSession session : sessions) {
+                    session.active = false;
+                }
+                if (active) {
+                    sessions.get(row).active = true;
+                }
+                dirty = true;
+                fireTableRowsUpdated(0, sessions.size() - 1);
+                updateSelectedSessionDetails();
+            }
+
+            private void setSessions(List<CompilerSession> loadedSessions) {
+                sessions.clear();
+                sessions.addAll(copySessions(loadedSessions));
+                fireTableDataChanged();
+            }
+
+            private CompilerSession getSession(int row) {
+                return sessions.get(row);
+            }
+
+            private void addSession(CompilerSession session) {
+                sessions.add(session);
+                fireTableRowsInserted(sessions.size() - 1, sessions.size() - 1);
+            }
+
+            private void removeSession(int row) {
+                sessions.remove(row);
+                fireTableRowsDeleted(row, row);
+            }
+
+            private void refreshSession(int row) {
+                fireTableRowsUpdated(row, row);
+            }
+
+            private int findActiveRow() {
+                for (int i = 0; i < sessions.size(); i++) {
+                    if (sessions.get(i).active) {
+                        return i;
+                    }
+                }
+                return -1;
+            }
+        }
+    }
+
+    private static final class SessionSaveResult {
+        private final List<CompilerSession> sessions;
+        private final String warning;
+
+        private SessionSaveResult(List<CompilerSession> sessions, String warning) {
+            this.sessions = sessions;
+            this.warning = warning;
         }
     }
 
