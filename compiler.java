@@ -109,6 +109,8 @@ import com.sun.source.util.Trees;
  * Как активировать компилятор JForge Compiler Studio:
  * Чтобы активировать компилятор, ниже смотрите команду активации компилятора
  * Активировать последнюю версию: java compiler.java
+ * 
+ * Написано в среде разработки VS Code, протестировано на Intellij IDEA
  */
 public class compiler {
     private static final String VERSION = "4.19.5";
