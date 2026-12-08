@@ -2208,6 +2208,7 @@ public class compiler {
             addToolbarButton(toolbar, "Gradle", () -> requestBuildToolCommand("gradle"));
             addToolbarButton(toolbar, "Настройки", () -> setCommand("settings"));
             addToolbarButton(toolbar, "SQL-консоль", this::openSqlConsole);
+            addToolbarButton(toolbar, "Duke AI Assistant", this::openDukeAiChat);
             addToolbarButton(toolbar, "Сеансы использования", this::showSessionManager);
             addToolbarButton(toolbar, "Очистить", () -> console.setText(""));
             addToolbarButton(toolbar, "Выйти из GUI Swing", this::requestExit);
@@ -2282,6 +2283,14 @@ public class compiler {
                 return;
             }
             SwingUtilities.invokeLater(SqlConsoleWindow::showWindow);
+        }
+
+        private void openDukeAiChat() {
+            if (GraphicsEnvironment.isHeadless()) {
+                statusLabel.setText("Чат Duke AI Assistant недоступен в безоконной среде");
+                return;
+            }
+            SwingUtilities.invokeLater(DukeAiChatWindow::showWindow);
         }
 
         private void setCommand(String command) {
