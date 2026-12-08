@@ -1,7 +1,11 @@
 package JForgeCompilerStudio;
+import java.io.BufferedReader;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.io.OutputStream;
+import java.io.PrintStream;
 import java.lang.reflect.InvocationTargetException;
 import java.net.URI;
 import java.net.URL;
@@ -34,6 +38,7 @@ import java.util.Locale;
 import java.util.Properties;
 import java.util.Scanner;
 import java.util.ServiceLoader;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -63,6 +68,7 @@ import javax.swing.filechooser.FileNameExtensionFilter;
 import java.awt.BorderLayout;
 import java.awt.Color;
 import java.awt.Component;
+import java.awt.Font;
 import java.awt.FlowLayout;
 import java.awt.Frame;
 import java.awt.GridLayout;
@@ -111,6 +117,7 @@ public class compiler {
     private static boolean connected = true;
     private static volatile Connection databaseConnection;
     private static URLClassLoader databaseDriverLoader;
+    private static final Object COMMAND_OUTPUT_LOCK = new Object();
 
     public static void main(String[] args) {
         if (args.length == 1 && ("cli".equalsIgnoreCase(args[0])
@@ -154,11 +161,11 @@ public class compiler {
         if (currentSession != null) {
             printSessionCommands(currentSession);
         }
-        Scanner scanner = new Scanner(System.in);
         System.out.println("JForge Compiler Studio " + VERSION);
         System.out.println("Здравствуйте! С чего начнем?");
         System.out.println("Введите help для списка команд, exit для выхода.");
 
+        try (Scanner scanner = new Scanner(System.in)) {
         while (true) {
             System.out.print(connected ? "java> " : "java(disconnected)> ");
             if (!scanner.hasNextLine()) {
@@ -214,7 +221,7 @@ public class compiler {
                 System.out.println("Ошибка: " + e.getMessage());
             }
         }
-        scanner.close();
+        }
         if (currentSession == null) {
             currentSession = new CompilerSession();
         }
@@ -265,6 +272,16 @@ public class compiler {
             printHelp();
             return 0;
         }
+        if ("gui".equals(command)) {
+            if (args.length != 2 || !"swing".equalsIgnoreCase(args[1])) {
+                throw new IllegalArgumentException("использование: java compiler gui swing");
+            }
+            if (GraphicsEnvironment.isHeadless()) {
+                throw new IllegalArgumentException("GUI Swing недоступен в безоконной среде.");
+            }
+            SwingUtilities.invokeLater(GuiSwingWindow::showWindow);
+            return 0;
+        }
         if ("settings".equals(command)) {
             if (args.length != 1) {
                 throw new IllegalArgumentException("использование: settings");
@@ -311,7 +328,7 @@ public class compiler {
         }
         if ("sql".equals(command)) {
             if (databaseConnection == null) {
-                throw new IllegalArgumentException("база данных не подключена. Пожалуйста, подключите базу данных с помощью команды java compilerconnection database.");
+                throw new IllegalArgumentException("база данных не подключена. Пожалуйста, подключите базу данных с помощью команды java compiler connection database.");
             }
             if (args.length == 1) {
                 if (GraphicsEnvironment.isHeadless()) {
@@ -332,7 +349,7 @@ public class compiler {
         }
         if ("connect".equals(command)) {
             connected = true;
-            System.out.println("Компилятор подключен.");
+            System.out.println("Компилятор подключен. Для запуска введите команду java compiler.java");
             return 0;
         }
         if ("disconnect".equals(command)) {
@@ -587,8 +604,15 @@ public class compiler {
         command.add("maven".equals(manager) ? "mvn" : "gradle");
         command.addAll(Arrays.asList(args).subList(2, args.length));
         System.out.println("Запуск менеджера пакетов: " + manager);
-        Process process = new ProcessBuilder(command).inheritIO().start();
+        Process process = new ProcessBuilder(command).redirectErrorStream(true).start();
         try {
+            try (BufferedReader reader = new BufferedReader(
+                    new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
+                String outputLine;
+                while ((outputLine = reader.readLine()) != null) {
+                    System.out.println(outputLine);
+                }
+            }
             return process.waitFor();
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
@@ -1017,18 +1041,20 @@ public class compiler {
         long warnings = 0;
         long messages = 0;
         for (Diagnostic<? extends JavaFileObject> diagnostic : diagnostics) {
-            String severity;
-            if (diagnostic.getKind() == Diagnostic.Kind.ERROR) {
-                severity = "ОШИБКА";
-                errors++;
-            } else if (diagnostic.getKind() == Diagnostic.Kind.WARNING
-                    || diagnostic.getKind() == Diagnostic.Kind.MANDATORY_WARNING) {
-                severity = "ПРЕДУПРЕЖДЕНИЕ";
-                warnings++;
-            } else {
-                severity = "СООБЩЕНИЕ";
-                messages++;
-            }
+            String severity = switch (diagnostic.getKind()) {
+                case ERROR -> {
+                    errors++;
+                    yield "ОШИБКА";
+                }
+                case WARNING, MANDATORY_WARNING -> {
+                    warnings++;
+                    yield "ПРЕДУПРЕЖДЕНИЕ";
+                }
+                default -> {
+                    messages++;
+                    yield "СООБЩЕНИЕ";
+                }
+            };
             String file = diagnostic.getSource() == null
                     ? "<компилятор>" : Paths.get(diagnostic.getSource().toUri()).getFileName().toString();
             report.append(severity).append(" [").append(file).append(":")
@@ -1115,6 +1141,7 @@ public class compiler {
         System.out.println("  java compiler                         интерактивный режим");
         System.out.println("  java compiler cli                     CLI-режим без графического интерфейса");
         System.out.println("  java compiler --cli                   CLI-режим без графического интерфейса");
+        System.out.println("  java compiler gui swing               открыть GUI Swing");
         System.out.println("  java compiler ai                      открыть чат Duke AI Assistant");
         System.out.println("  java compiler settings                открыть настройки компилятора");
         System.out.println("  java compiler ai <вопрос>             задать вопрос локальной модели");
@@ -1194,8 +1221,10 @@ public class compiler {
 
         List<AssistantMessage> conversation = Arrays.asList(
                 new AssistantMessage("system",
-                        "Ты — Duke AI Assistant, помощник по Java, компиляции, исправлению ошибок, улучшению кода, рефакторингу и оптимизации а также по Maven и Gradle и их командам. Давай советы и рекомендации по улучшению кода, исправлению ошибок и оптимизации."
-                                + "Отвечай по-русски, кратко и точно. Не утверждай, что изменил файлы."),
+                """
+                Ты — Duke AI Assistant, помощник по Java, компиляции, исправлению ошибок, улучшению кода, рефакторингу и оптимизации а также по Maven и Gradle и их командам. Давай советы и рекомендации по улучшению кода, исправлению ошибок и оптимизации.
+                Отвечай по-русски, кратко и точно. Не утверждай, что изменил файлы.
+                """.strip()),
                 new AssistantMessage("user", prompt));
         System.out.println("Duke AI Assistant:");
         System.out.println(requestDukeAi(conversation));
@@ -1259,33 +1288,20 @@ public class compiler {
             char character = value.charAt(i);
 
             switch (character) {
-                case '"':
-                    escaped.append("\\\"");
-                    break;
-                case '\\':
-                    escaped.append("\\\\");
-                    break;
-                case '\b':
-                    escaped.append("\\b");
-                    break;
-                case '\f':
-                    escaped.append("\\f");
-                    break;
-                case '\n':
-                    escaped.append("\\n");
-                    break;
-                case '\r':
-                    escaped.append("\\r");
-                    break;
-                case '\t':
-                    escaped.append("\\t");
-                    break;
-                default:
+                case '"' -> escaped.append("\\\"");
+                case '\\' -> escaped.append("\\\\");
+                case '\b' -> escaped.append("\\b");
+                case '\f' -> escaped.append("\\f");
+                case '\n' -> escaped.append("\\n");
+                case '\r' -> escaped.append("\\r");
+                case '\t' -> escaped.append("\\t");
+                default -> {
                     if (character < 0x20) {
                         escaped.append(String.format(Locale.ROOT, "\\u%04x", (int) character));
                     } else {
                         escaped.append(character);
                     }
+                }
             }
         }
 
@@ -1327,33 +1343,13 @@ public class compiler {
             }
             char escaped = json.charAt(cursor++);
             switch (escaped) {
-                case '"':
-                case '\\':
-                case '/':
-                    value.append(escaped);
-                    break;
-
-                case 'b':
-                    value.append('\b');
-                    break;
-
-                case 'f':
-                    value.append('\f');
-                    break;
-
-                case 'n':
-                    value.append('\n');
-                    break;
-
-                case 'r':
-                    value.append('\r');
-                    break;
-
-                case 't':
-                    value.append('\t');
-                    break;
-
-                case 'u':
+                case '"', '\\', '/' -> value.append(escaped);
+                case 'b' -> value.append('\b');
+                case 'f' -> value.append('\f');
+                case 'n' -> value.append('\n');
+                case 'r' -> value.append('\r');
+                case 't' -> value.append('\t');
+                case 'u' -> {
                     if (cursor + 4 > json.length()) {
                         throw new IOException("Ollama вернула некорректную JSON-строку.");
                     }
@@ -1365,22 +1361,19 @@ public class compiler {
                                 "Ollama вернула некорректную JSON-строку.", e);
                     }
                     cursor += 4;
-                    break;
-
-                default:
+                }
+                default -> {
                     throw new IOException("Ollama вернула некорректную JSON-строку.");
+                }
             }
         }
         throw new IOException("Ollama вернула незавершенную JSON-строку.");
     }
 
     private static final class DukeAiChatWindow {
-        private static final String SYSTEM_PROMPT =
-                "Ты — Duke AI Assistant, помощник по Java, компиляции и исправлению ошибок. "
-                        + "Ещё ты можешь улучшать код, рефакторить и оптимизировать. Давай советы и рекомендации "
-                        + "по улучшению кода, исправлению ошибок и оптимизации. "
-                        + "Отвечай по-русски, объясняй причины ошибок и предлагай безопасные исправления. "
-                        + "Не утверждай, что изменил файлы: только предлагай изменения.";
+        private static final String SYSTEM_PROMPT = """
+            Ты — Duke AI Assistant, помощник по Java, компиляции и исправлению ошибок. Ещё ты можешь улучшать код, рефакторить и оптимизировать. Давай советы и рекомендации по улучшению кода, исправлению ошибок и оптимизации. Отвечай по-русски, объясняй причины ошибок и предлагай безопасные исправления. Не утверждай, что изменил файлы: только предлагай изменения.
+            """.strip();
 
         private final JFrame frame = new JFrame("Duke AI Assistant");
         private final JPanel conversationPanel = new JPanel(new BorderLayout());
@@ -1786,6 +1779,300 @@ public class compiler {
         }
     }
 
+    private static final class GuiSwingWindow {
+        private final JFrame frame = new JFrame("JForge Compiler Studio — GUI Swing");
+        private final JTextArea console = new JTextArea(20, 80);
+        private final JTextField commandField = new JTextField();
+        private final JButton runButton = new JButton("Выполнить");
+        private final JLabel statusLabel = new JLabel("Готово");
+        private final JFileChooser sourceChooser = new JFileChooser(Paths.get(".").toAbsolutePath().normalize().toFile());
+        private CompilerSession currentSession = new CompilerSession();
+        private Path selectedSourceFile;
+        private boolean commandRunning;
+
+        private static void showWindow() {
+            new GuiSwingWindow().show();
+        }
+
+        private GuiSwingWindow() {
+            buildWindow();
+        }
+
+        private void show() {
+            frame.setVisible(true);
+            commandField.requestFocusInWindow();
+        }
+
+        private void buildWindow() {
+            frame.setDefaultCloseOperation(JFrame.DO_NOTHING_ON_CLOSE);
+            frame.setMinimumSize(new java.awt.Dimension(840, 580));
+            frame.setSize(1040, 720);
+            frame.setLocationRelativeTo(null);
+
+            JPanel root = new JPanel(new BorderLayout(0, 12));
+            root.setBorder(BorderFactory.createEmptyBorder(16, 18, 14, 18));
+            root.setBackground(new Color(242, 245, 249));
+
+            JPanel header = new JPanel();
+            header.setLayout(new BoxLayout(header, BoxLayout.Y_AXIS));
+            header.setBackground(new Color(30, 45, 68));
+            header.setBorder(BorderFactory.createEmptyBorder(18, 20, 18, 20));
+            JLabel title = new JLabel("Режим GUI Swing");
+            title.setForeground(Color.WHITE);
+            title.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 25));
+            JLabel subtitle = new JLabel("<html><div style='width: 900px;'>Вы перешли в режим GUI Swing, "
+                    + "в этом режиме вы можете пользоваться консолью, интеграцию с Maven и Gradle, "
+                    + "полными режимами, режим интерактивной консоли и другое.</div></html>");
+            subtitle.setForeground(new Color(220, 229, 241));
+            subtitle.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 14));
+            subtitle.setBorder(BorderFactory.createEmptyBorder(8, 0, 0, 0));
+            header.add(title);
+            header.add(subtitle);
+
+            JPanel toolbar = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 8));
+            toolbar.setBackground(root.getBackground());
+            addToolbarButton(toolbar, "Справка", () -> setCommand("help"));
+            addToolbarButton(toolbar, "Выбрать Java-файл", this::chooseSourceFile);
+            addToolbarButton(toolbar, "Проверить", () -> runSelectedFileCommand("check"));
+            addToolbarButton(toolbar, "Анализ", () -> runSelectedFileCommand("analyze"));
+            addToolbarButton(toolbar, "Компилировать", () -> runSelectedFileCommand("compile"));
+            addToolbarButton(toolbar, "Maven", () -> requestBuildToolCommand("maven"));
+            addToolbarButton(toolbar, "Gradle", () -> requestBuildToolCommand("gradle"));
+            addToolbarButton(toolbar, "Настройки", () -> setCommand("settings"));
+            addToolbarButton(toolbar, "Очистить", () -> console.setText(""));
+            addToolbarButton(toolbar, "Выйти из GUI Swing", this::requestExit);
+
+            console.setEditable(false);
+            console.setLineWrap(false);
+            console.setFont(new Font(Font.MONOSPACED, Font.PLAIN, 13));
+            console.setBackground(new Color(19, 27, 39));
+            console.setForeground(new Color(224, 233, 244));
+            console.setCaretColor(Color.WHITE);
+            console.setBorder(BorderFactory.createEmptyBorder(12, 12, 12, 12));
+            JScrollPane consoleScroll = new JScrollPane(console);
+            consoleScroll.setBorder(BorderFactory.createLineBorder(new Color(195, 205, 218)));
+
+            JPanel consolePanel = new JPanel(new BorderLayout(0, 4));
+            consolePanel.setOpaque(false);
+            consolePanel.add(toolbar, BorderLayout.NORTH);
+            consolePanel.add(consoleScroll, BorderLayout.CENTER);
+
+            JLabel prompt = new JLabel("java>");
+            prompt.setFont(new Font(Font.MONOSPACED, Font.BOLD, 14));
+            JPanel inputPanel = new JPanel(new BorderLayout(8, 0));
+            inputPanel.setBackground(root.getBackground());
+            inputPanel.add(prompt, BorderLayout.WEST);
+            inputPanel.add(commandField, BorderLayout.CENTER);
+            inputPanel.add(runButton, BorderLayout.EAST);
+            JPanel footer = new JPanel(new BorderLayout());
+            footer.setBackground(root.getBackground());
+            footer.add(inputPanel, BorderLayout.CENTER);
+            footer.add(statusLabel, BorderLayout.SOUTH);
+            statusLabel.setBorder(BorderFactory.createEmptyBorder(7, 0, 0, 0));
+
+            root.add(header, BorderLayout.NORTH);
+            root.add(consolePanel, BorderLayout.CENTER);
+            root.add(footer, BorderLayout.SOUTH);
+            frame.setContentPane(root);
+
+            sourceChooser.setDialogTitle("Выберите исходный Java-файл");
+            sourceChooser.setFileFilter(new FileNameExtensionFilter("Исходные файлы Java (*.java)", "java"));
+            runButton.addActionListener(event -> submitCommand());
+            commandField.addActionListener(event -> submitCommand());
+            frame.addWindowListener(new WindowAdapter() {
+                @Override
+                public void windowClosing(WindowEvent event) {
+                    requestExit();
+                }
+            });
+
+            appendOutput("JForge Compiler Studio " + VERSION + System.lineSeparator()
+                    + "Консоль готова. Введите help для списка команд. Команды Maven и Gradle доступны "
+                    + "через packages maven <команда> и packages gradle <команда>."
+                    + System.lineSeparator());
+        }
+
+        private void addToolbarButton(JPanel toolbar, String label, Runnable action) {
+            JButton button = new JButton(label);
+            button.addActionListener(event -> action.run());
+            toolbar.add(button);
+        }
+
+        private void setCommand(String command) {
+            commandField.setText(command);
+            submitCommand();
+        }
+
+        private void chooseSourceFile() {
+            if (sourceChooser.showOpenDialog(frame) == JFileChooser.APPROVE_OPTION) {
+                selectedSourceFile = sourceChooser.getSelectedFile().toPath().toAbsolutePath().normalize();
+                statusLabel.setText("Выбран файл: " + selectedSourceFile);
+            }
+        }
+
+        private void runSelectedFileCommand(String command) {
+            if (selectedSourceFile == null) {
+                chooseSourceFile();
+            }
+            if (selectedSourceFile != null) {
+                commandField.setText(command + " \"" + selectedSourceFile + "\"");
+                submitCommand();
+            }
+        }
+
+        private void requestBuildToolCommand(String tool) {
+            String buildCommand = JOptionPane.showInputDialog(frame,
+                    "Введите команду " + tool + " (например, test или build):",
+                    "Запуск " + tool, JOptionPane.QUESTION_MESSAGE);
+            if (buildCommand != null && !buildCommand.trim().isEmpty()) {
+                commandField.setText("packages " + tool + " " + buildCommand.trim());
+                submitCommand();
+            }
+        }
+
+        private void submitCommand() {
+            if (commandRunning) {
+                return;
+            }
+            String commandLine = commandField.getText().trim();
+            if (commandLine.isEmpty()) {
+                return;
+            }
+            commandField.setText("");
+            currentSession.commands.add(commandLine);
+
+            String[] commandArgs;
+            try {
+                commandArgs = splitCommand(commandLine);
+            } catch (IllegalArgumentException e) {
+                appendOutput("java> " + commandLine + System.lineSeparator()
+                        + "Ошибка: " + e.getMessage() + System.lineSeparator());
+                return;
+            }
+            if (commandArgs.length == 0) {
+                return;
+            }
+            appendOutput("java> " + commandLine + System.lineSeparator());
+            if ("exit".equalsIgnoreCase(commandArgs[0]) || "quit".equalsIgnoreCase(commandArgs[0])) {
+                requestExit();
+                return;
+            }
+
+            commandRunning = true;
+            runButton.setEnabled(false);
+            commandField.setEnabled(false);
+            statusLabel.setText("Выполняется команда...");
+            SwingWorker<String, Void> worker = new SwingWorker<String, Void>() {
+                @Override
+                protected String doInBackground() {
+                    return executeCommand(commandArgs);
+                }
+
+                @Override
+                protected void done() {
+                    try {
+                        appendOutput(get());
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        appendOutput("Выполнение команды прервано." + System.lineSeparator());
+                    } catch (ExecutionException e) {
+                        Throwable cause = e.getCause();
+                        appendOutput("Ошибка выполнения команды: "
+                                + (cause == null ? e.getMessage() : cause.getMessage())
+                                + System.lineSeparator());
+                    } finally {
+                        commandRunning = false;
+                        runButton.setEnabled(true);
+                        commandField.setEnabled(true);
+                        commandField.requestFocusInWindow();
+                        statusLabel.setText("Готово");
+                    }
+                }
+            };
+            worker.execute();
+        }
+
+        private String executeCommand(String[] commandArgs) {
+            ByteArrayOutputStream output = new ByteArrayOutputStream();
+            synchronized (COMMAND_OUTPUT_LOCK) {
+                PrintStream originalOut = System.out;
+                PrintStream originalErr = System.err;
+                PrintStream captured = new PrintStream(output, true, StandardCharsets.UTF_8);
+                try {
+                    System.setOut(captured);
+                    System.setErr(captured);
+                    if ("session".equalsIgnoreCase(commandArgs[0])) {
+                        selectSession(commandArgs);
+                    } else {
+                        int exitCode = runCommand(commandArgs);
+                        if (exitCode != 0) {
+                            System.err.println("Команда завершилась с кодом " + exitCode + ".");
+                        }
+                    }
+                } catch (IOException | IllegalArgumentException e) {
+                    System.err.println("Ошибка: " + e.getMessage());
+                } finally {
+                    captured.flush();
+                    System.setOut(originalOut);
+                    System.setErr(originalErr);
+                    captured.close();
+                }
+            }
+            return new String(output.toByteArray(), StandardCharsets.UTF_8);
+        }
+
+        private void selectSession(String[] commandArgs) throws IOException {
+            if (commandArgs.length != 2) {
+                throw new IllegalArgumentException("использование: session <номер>");
+            }
+            int sessionNumber;
+            try {
+                sessionNumber = Integer.parseInt(commandArgs[1]);
+            } catch (NumberFormatException e) {
+                throw new IllegalArgumentException("номер сеанса должен быть целым числом.");
+            }
+            CompilerSession selectedSession = findSession(loadSessions(), sessionNumber);
+            if (selectedSession == null) {
+                throw new IllegalArgumentException("сеанс №" + sessionNumber + " не найден.");
+            }
+            if (currentSession.number != selectedSession.number) {
+                saveSession(currentSession);
+                currentSession = selectedSession;
+            }
+            printSessionCommands(currentSession);
+        }
+
+        private void requestExit() {
+            if (commandRunning) {
+                JOptionPane.showMessageDialog(frame, "Дождитесь завершения текущей команды.",
+                        "Команда выполняется", JOptionPane.INFORMATION_MESSAGE);
+                return;
+            }
+            Object[] options = {"Да", "Нет"};
+            int answer = JOptionPane.showOptionDialog(frame, "Выйти из режима GUI Swing?",
+                    "Выход из GUI Swing", JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE,
+                    null, options, options[1]);
+            if (answer != 0) {
+                return;
+            }
+            try {
+                saveSession(currentSession);
+                frame.dispose();
+            } catch (IOException e) {
+                JOptionPane.showMessageDialog(frame, "Не удалось сохранить сеанс: " + e.getMessage(),
+                        "Ошибка сохранения", JOptionPane.ERROR_MESSAGE);
+            }
+        }
+
+        private void appendOutput(String text) {
+            if (text == null || text.isEmpty()) {
+                return;
+            }
+            console.append(text);
+            console.setCaretPosition(console.getDocument().getLength());
+        }
+    }
+
     private static final class TypeClassificationScanner extends TreePathScanner<Void, Void> {
         private final CompilationUnitTree unit;
         private final Trees trees;
@@ -1868,7 +2155,7 @@ public class compiler {
         }
 
         private void append(String category, String name, String type, Tree tree) {
-            long start = positions.getStartPosition(tree);
+            long start = positions.getStartPosition(unit, tree);
             long line = start < 0 ? -1 : unit.getLineMap().getLineNumber(start);
             classifications.append(category).append(": ").append(name);
             if (!type.isEmpty()) {
@@ -2275,7 +2562,7 @@ public class compiler {
 
             String[] versions;
             if ("Oracle".equals(selected)) {
-                versions = new String[] {"Не указана", "Oracle 19c", "Oracle 21c", "Oracle 23ai", "Oracle 26ai"};
+                versions = new String[] {"Не указана", "Oracle 19c", "Oracle 21c", "Oracle 23ai", "Oracle 26ai (рекомендуется)"};
             } else if ("Microsoft SQL Server".equals(selected)) {
                 versions = new String[] {"Не указана", "SQL Server 2019", "SQL Server 2022"};
             } else if ("PostgreSQL".equals(selected)) {
@@ -2632,14 +2919,14 @@ public class compiler {
         }
 
         private void showConnectionError(String message) {
-            JOptionPane.showMessageDialog(dialog, message, "Не удалось подключиться",
+            JOptionPane.showMessageDialog(dialog, message, "Не удалось подключиться. Попробуйте проверить данные подключения и повторить попытку.",
                     JOptionPane.ERROR_MESSAGE);
         }
 
         private void confirmCancel() {
             Object[] options = {"Да", "Нет"};
             int answer = JOptionPane.showOptionDialog(dialog,
-                    "Вы точно хотите отменить? Введеные ваши данные базы данных сбросятся и придется все заново заполнять.",
+                    "Вы точно хотите отменить? Введеные ваши данные подключения к базе данных сбросятся и придется все заново заполнять.",
                     "Подтверждение отмены", JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE,
                     null, options, options[1]);
             if (answer == 0) {
@@ -2732,7 +3019,7 @@ public class compiler {
             for (int i = 0; i < currentDepth; i++) {
                 System.out.print("  ");
             }
-            long start = positions.getStartPosition(tree);
+            long start = positions.getStartPosition(unit, tree);
             long line = start < 0 ? -1 : unit.getLineMap().getLineNumber(start);
             System.out.println(tree.getKind() + (line > 0 ? " (строка " + line + ")" : ""));
             return super.scan(tree, currentDepth + 1);
