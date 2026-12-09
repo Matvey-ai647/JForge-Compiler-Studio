@@ -1,4 +1,3 @@
-package JForgeCompilerStudio;
 import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -783,10 +782,11 @@ public class compiler {
         try {
             process = new ProcessBuilder(command).inheritIO().start();
         } catch (IOException e) {
-            String report = "Debug не запущен: не удалось запустить Java-процесс.\n"
-                    + "Причина: " + e.getMessage() + "\n"
-                    + "Совет: проверьте наличие JDK/JRE, доступность java "
-                    + "и корректность собранного класса.\n";
+            String report = """
+                    Debug не запущен: не удалось запустить Java-процесс.
+                    Причина: %s
+                    Совет: проверьте наличие JDK/JRE, доступность java и корректность собранного класса.
+                    """.formatted(e.getMessage());
             Files.write(DEBUG_RESULTS, report.getBytes(StandardCharsets.UTF_8));
             System.err.print(report);
             return 1;
@@ -1397,8 +1397,6 @@ public class compiler {
             }
             selected.append(lines[i]);
         }
-        String indent = selected.length() == 0 ? "" : selected.substring(0, selected.indexOf(selected.toString().trim()) == 0
-                ? 0 : selected.indexOf(selected.toString().trim()));
         String callIndent = "";
         for (int i = 0; i < lines[firstLine - 1].length(); i++) {
             char c = lines[firstLine - 1].charAt(i);
@@ -1496,7 +1494,7 @@ public class compiler {
 
     private static void printHelp() {
         System.out.println("JForge Compiler Studio " + VERSION);
-        System.out.println("Добро пожаловать в компилятор JForge Compiler Studio. Ознакомьтесь как использавать этот компилятор");
+        System.out.println("Добро пожаловать в компилятор JForge Compiler Studio. Ознакомьтесь как использовать этот компилятор");
         System.out.println("Использование:");
         System.out.println("  java compiler                         интерактивный режим");
         System.out.println("  java compiler cli                     CLI-режим без графического интерфейса");
@@ -1575,11 +1573,16 @@ public class compiler {
             StringBuilder diagnostics = new StringBuilder();
             analyze(source, false, null, diagnostics, false);
             String sourceText = new String(Files.readAllBytes(source), StandardCharsets.UTF_8);
-            prompt = "Проанализируй Java-файл и помоги исправить обнаруженные проблемы. "
-                    + "Сначала перечисли причины ошибок компиляции, затем предложи точечные изменения "
-                    + "или исправленный код. Не утверждай, что файл уже изменен.\n"
-                    + "Файл: " + source + "\nДиагностика компилятора:\n" + diagnostics
-                    + "\nИсходный код:\n```java\n" + sourceText + "\n```";
+            prompt = """
+                    Проанализируй Java-файл и помоги исправить обнаруженные проблемы. Сначала перечисли причины ошибок компиляции, затем предложи точечные изменения или исправленный код. Не утверждай, что файл уже изменен.
+                    Файл: %s
+                    Диагностика компилятора:
+                    %s
+                    Исходный код:
+                    ```java
+                    %s
+                    ```
+                    """.formatted(source, diagnostics, sourceText).stripTrailing();
         } else {
             prompt = String.join(" ", Arrays.copyOfRange(args, 1, args.length));
         }
@@ -2009,7 +2012,7 @@ public class compiler {
             ensureSessionTable();
             List<Integer> deletedNumbers = loadDeletedSessionNumbers();
             if (!deletedNumbers.isEmpty()) {
-                persistSessionsToDatabase(new ArrayList<CompilerSession>(), deletedNumbers);
+                persistSessionsToDatabase(new ArrayList<>(), deletedNumbers);
             }
             List<CompilerSession> databaseSessions = loadDatabaseSessions();
             CompilerSession localActiveSession = findActiveSession(localSessions);
@@ -2038,7 +2041,7 @@ public class compiler {
                 databaseSessions = loadDatabaseSessions();
             }
             writeLocalSessions(databaseSessions);
-            writeDeletedSessionNumbers(new ArrayList<Integer>());
+            writeDeletedSessionNumbers(new ArrayList<>());
             return databaseSessions;
         } catch (SQLException e) {
             throw new IOException("Не удалось синхронизировать сеансы с Oracle. Локальная копия сохранена.", e);
@@ -2109,7 +2112,7 @@ public class compiler {
                 savedSession.active = false;
             }
         }
-        return saveSessionChanges(sessions, new ArrayList<Integer>());
+        return saveSessionChanges(sessions, new ArrayList<>());
     }
 
     private static String saveSessionChanges(List<CompilerSession> sessions, List<Integer> deletedSessionNumbers)
@@ -2138,7 +2141,7 @@ public class compiler {
         }
         try {
             persistSessionsToDatabase(sessions, allDeletedNumbers);
-            writeDeletedSessionNumbers(new ArrayList<Integer>());
+            writeDeletedSessionNumbers(new ArrayList<>());
             return "";
         } catch (SQLException e) {
             return "Локальная копия сохранена. Oracle недоступна; сеансы будут синхронизированы позже: "
@@ -3450,24 +3453,17 @@ public class compiler {
             @Override
             public Object getValueAt(int row, int column) {
                 CompilerSession session = sessions.get(row);
-                switch (column) {
-                    case 0:
-                        return row + 1;
-                    case 1:
-                        return session.title;
-                    case 2:
-                        return session.number == 0 ? null : session.number;
-                    case 3:
-                        return DateTimeFormatter.ofPattern("yyyy-MM-dd")
-                                .withZone(ZoneId.systemDefault()).format(session.usedAt);
-                    case 4:
-                        return DateTimeFormatter.ofPattern("HH:mm:ss")
-                                .withZone(ZoneId.systemDefault()).format(session.usedAt);
-                    case 5:
-                        return session.active;
-                    default:
-                        throw new IndexOutOfBoundsException("неизвестный столбец: " + column);
-                }
+                return switch (column) {
+                    case 0 -> row + 1;
+                    case 1 -> session.title;
+                    case 2 -> session.number == 0 ? null : session.number;
+                    case 3 -> DateTimeFormatter.ofPattern("yyyy-MM-dd")
+                            .withZone(ZoneId.systemDefault()).format(session.usedAt);
+                    case 4 -> DateTimeFormatter.ofPattern("HH:mm:ss")
+                            .withZone(ZoneId.systemDefault()).format(session.usedAt);
+                    case 5 -> session.active;
+                    default -> throw new IndexOutOfBoundsException("неизвестный столбец: " + column);
+                };
             }
 
             @Override
@@ -3617,7 +3613,7 @@ public class compiler {
         }
 
         private void append(String category, String name, String type, Tree tree) {
-            long start = positions.getStartPosition(unit, tree);
+            long start = positions.getStartPosition(tree);
             long line = start < 0 ? -1 : unit.getLineMap().getLineNumber(start);
             classifications.append(category).append(": ").append(name);
             if (!type.isEmpty()) {
@@ -3721,7 +3717,7 @@ public class compiler {
                             try {
                                 SqlExecutionResult result = get();
                                 DefaultTableModel model = new DefaultTableModel(
-                                        result.rows.toArray(new Object[result.rows.size()][]),
+                                        result.rows.toArray(Object[][]::new),
                                         result.columnNames);
                                 resultTable.setModel(model);
                                 status.setText(result.status);
@@ -4022,20 +4018,14 @@ public class compiler {
             }
             previousDefaultPort = defaultPort;
 
-            String[] versions;
-            if ("Oracle".equals(selected)) {
-                versions = new String[] {"Не указана", "Oracle 19c", "Oracle 21c", "Oracle 23ai", "Oracle 26ai (рекомендуется)"};
-            } else if ("Microsoft SQL Server".equals(selected)) {
-                versions = new String[] {"Не указана", "SQL Server 2019", "SQL Server 2022"};
-            } else if ("PostgreSQL".equals(selected)) {
-                versions = new String[] {"Не указана", "PostgreSQL 14", "PostgreSQL 15", "PostgreSQL 16", "PostgreSQL 17"};
-            } else if ("SQLite".equals(selected)) {
-                versions = new String[] {"Не указана", "SQLite 3"};
-            } else if ("MySQL / MariaDB".equals(selected)) {
-                versions = new String[] {"Не указана", "MySQL 8", "MariaDB 10", "MariaDB 11"};
-            } else {
-                versions = new String[] {"Не указана"};
-            }
+            String[] versions = switch (selected) {
+                case "Oracle" -> new String[] {"Не указана", "Oracle 19c", "Oracle 21c", "Oracle 23ai", "Oracle 26ai (рекомендуется)"};
+                case "Microsoft SQL Server" -> new String[] {"Не указана", "SQL Server 2019", "SQL Server 2022"};
+                case "PostgreSQL" -> new String[] {"Не указана", "PostgreSQL 14", "PostgreSQL 15", "PostgreSQL 16", "PostgreSQL 17"};
+                case "SQLite" -> new String[] {"Не указана", "SQLite 3"};
+                case "MySQL / MariaDB" -> new String[] {"Не указана", "MySQL 8", "MariaDB 10", "MariaDB 11"};
+                default -> new String[] {"Не указана"};
+            };
             Object oldVersion = databaseVersion.getSelectedItem();
             databaseVersion.removeAllItems();
             for (String version : versions) {
@@ -4481,7 +4471,7 @@ public class compiler {
             for (int i = 0; i < currentDepth; i++) {
                 System.out.print("  ");
             }
-            long start = positions.getStartPosition(unit, tree);
+            long start = positions.getStartPosition(tree);
             long line = start < 0 ? -1 : unit.getLineMap().getLineNumber(start);
             System.out.println(tree.getKind() + (line > 0 ? " (строка " + line + ")" : ""));
             return super.scan(tree, currentDepth + 1);
