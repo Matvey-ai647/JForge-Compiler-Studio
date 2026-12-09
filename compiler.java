@@ -431,6 +431,12 @@ public class compiler {
             }
             return analyze(validateSource(args[1]), false, null, null, true);
         }
+        if ("refactor".equals(command)) {
+            if (!connected) {
+                throw new IllegalArgumentException("компилятор отключен. Сначала выполните connect.");
+            }
+            return runRefactor(args);
+        }
         if ("debug".equals(command)) {
             if (!connected) {
                 throw new IllegalArgumentException("компилятор отключен. Сначала выполните connect.");
@@ -1156,6 +1162,338 @@ public class compiler {
         Files.write(source, formatted.toString().getBytes(StandardCharsets.UTF_8));
     }
 
+    private static int runRefactor(String[] args) throws IOException {
+        if (args.length < 3) {
+            throw new IllegalArgumentException(
+                    "использование: refactor <rename|extract-variable|extract-method|organize-imports|format> ...");
+        }
+        String operation = args[1].toLowerCase(Locale.ROOT);
+        if ("rename".equals(operation)) {
+            if (args.length != 5) {
+                throw new IllegalArgumentException(
+                        "использование: refactor rename <файл.java> <старое_имя> <новое_имя>");
+            }
+            Path source = validateSource(args[2]);
+            String oldName = args[3];
+            String newName = args[4];
+            if (!oldName.matches("[A-Za-z_$][A-Za-z0-9_$]*")
+                    || !newName.matches("[A-Za-z_$][A-Za-z0-9_$]*")) {
+                throw new IllegalArgumentException("имена должны быть корректными Java-идентификаторами.");
+            }
+            String before = readUtf8(source);
+            String after = replaceJavaIdentifiers(before, oldName, newName);
+            if (before.equals(after)) {
+                System.out.println("Идентификатор '" + oldName + "' в файле не найден.");
+                return 0;
+            }
+            Files.write(source, after.getBytes(StandardCharsets.UTF_8));
+            System.out.println("Переименование применено: " + oldName + " -> " + newName);
+            return analyze(source, false, null);
+        }
+        if ("extract-variable".equals(operation)) {
+            if (args.length != 5) {
+                throw new IllegalArgumentException(
+                        "использование: refactor extract-variable <файл.java> <имя> <выражение>");
+            }
+            Path source = validateSource(args[2]);
+            String name = args[3];
+            String expression = args[4];
+            if (!name.matches("[A-Za-z_$][A-Za-z0-9_$]*")) {
+                throw new IllegalArgumentException("имя переменной должно быть корректным Java-идентификатором.");
+            }
+            String text = readUtf8(source);
+            int expressionStart = findCodeText(text, expression);
+            if (expressionStart < 0) {
+                throw new IllegalArgumentException("выражение не найдено вне комментариев и строк.");
+            }
+            int lineStart = text.lastIndexOf('\n', expressionStart);
+            lineStart = lineStart < 0 ? 0 : lineStart + 1;
+            String indent = "";
+            for (int i = lineStart; i < expressionStart && i < text.length(); i++) {
+                char c = text.charAt(i);
+                if (c == ' ' || c == '\t') {
+                    indent += c;
+                } else {
+                    break;
+                }
+            }
+            String newline = text.contains("\r\n") ? "\r\n" : "\n";
+            String declaration = indent + "var " + name + " = " + expression + ";" + newline;
+            text = text.substring(0, lineStart) + declaration + text.substring(lineStart);
+            int originalOccurrence = expressionStart + declaration.length();
+            text = text.substring(0, originalOccurrence) + name
+                    + text.substring(originalOccurrence + expression.length());
+            Files.write(source, text.getBytes(StandardCharsets.UTF_8));
+            System.out.println("Переменная '" + name + "' извлечена из выражения.");
+            return analyze(source, false, null);
+        }
+        if ("extract-method".equals(operation)) {
+            if (args.length != 6) {
+                throw new IllegalArgumentException(
+                        "использование: refactor extract-method <файл.java> <первая_строка> <последняя_строка> <имя>");
+            }
+            Path source = validateSource(args[2]);
+            int firstLine = Integer.parseInt(args[3]);
+            int lastLine = Integer.parseInt(args[4]);
+            String methodName = args[5];
+            if (!methodName.matches("[A-Za-z_$][A-Za-z0-9_$]*")) {
+                throw new IllegalArgumentException("имя метода должно быть корректным Java-идентификатором.");
+            }
+            extractMethod(source, firstLine, lastLine, methodName);
+            System.out.println("Метод '" + methodName + "' извлечен.");
+            return analyze(source, false, null);
+        }
+        if ("organize-imports".equals(operation)) {
+            if (args.length != 3) {
+                throw new IllegalArgumentException("использование: refactor organize-imports <файл.java>");
+            }
+            Path source = validateSource(args[2]);
+            organizeImports(source);
+            System.out.println("Импорты отсортированы и неиспользуемые удалены.");
+            return analyze(source, false, null);
+        }
+        if ("format".equals(operation)) {
+            if (args.length != 3) {
+                throw new IllegalArgumentException("использование: refactor format <файл.java>");
+            }
+            Path source = validateSource(args[2]);
+            formatSource(source);
+            System.out.println("Форматирование применено.");
+            return analyze(source, false, null);
+        }
+        throw new IllegalArgumentException("неизвестная операция рефакторинга: " + operation);
+    }
+
+    private static String readUtf8(Path source) throws IOException {
+        return new String(Files.readAllBytes(source), StandardCharsets.UTF_8).replace("\uFEFF", "");
+    }
+
+    private static String replaceJavaIdentifiers(String text, String oldName, String newName) {
+        StringBuilder result = new StringBuilder(text.length());
+        int i = 0;
+        while (i < text.length()) {
+            char c = text.charAt(i);
+            if (c == '/' && i + 1 < text.length() && text.charAt(i + 1) == '/') {
+                int end = text.indexOf('\n', i);
+                end = end < 0 ? text.length() : end;
+                result.append(text, i, end);
+                i = end;
+            } else if (c == '/' && i + 1 < text.length() && text.charAt(i + 1) == '*') {
+                int end = text.indexOf("*/", i + 2);
+                end = end < 0 ? text.length() : end + 2;
+                result.append(text, i, end);
+                i = end;
+            } else if (c == '"' || c == '\'') {
+                char quote = c;
+                int start = i++;
+                if (quote == '"' && i + 2 < text.length() && text.charAt(i) == '"' && text.charAt(i + 1) == '"') {
+                    i += 2;
+                    int end = text.indexOf("\"\"\"", i);
+                    end = end < 0 ? text.length() : end + 3;
+                    result.append(text, start, end);
+                    i = end;
+                } else {
+                    boolean escaped = false;
+                    while (i < text.length()) {
+                        char current = text.charAt(i++);
+                        if (escaped) {
+                            escaped = false;
+                        } else if (current == '\\') {
+                            escaped = true;
+                        } else if (current == quote) {
+                            break;
+                        }
+                    }
+                    result.append(text, start, i);
+                }
+            } else if (Character.isJavaIdentifierStart(c)) {
+                int start = i++;
+                while (i < text.length() && Character.isJavaIdentifierPart(text.charAt(i))) {
+                    i++;
+                }
+                String identifier = text.substring(start, i);
+                result.append(identifier.equals(oldName) ? newName : identifier);
+            } else {
+                result.append(c);
+                i++;
+            }
+        }
+        return result.toString();
+    }
+
+    private static int findCodeText(String text, String value) {
+        int searchFrom = 0;
+        while (searchFrom < text.length()) {
+            int index = text.indexOf(value, searchFrom);
+            if (index < 0) {
+                return -1;
+            }
+            if (!isInsideCommentOrString(text, index)) {
+                return index;
+            }
+            searchFrom = index + value.length();
+        }
+        return -1;
+    }
+
+    private static boolean isInsideCommentOrString(String text, int position) {
+        boolean lineComment = false;
+        boolean blockComment = false;
+        char quote = 0;
+        boolean escaped = false;
+        for (int i = 0; i < position; i++) {
+            char c = text.charAt(i);
+            if (lineComment) {
+                if (c == '\n') {
+                    lineComment = false;
+                }
+            } else if (blockComment) {
+                if (c == '*' && i + 1 < position && text.charAt(i + 1) == '/') {
+                    blockComment = false;
+                    i++;
+                }
+            } else if (quote != 0) {
+                if (escaped) {
+                    escaped = false;
+                } else if (c == '\\') {
+                    escaped = true;
+                } else if (c == quote) {
+                    quote = 0;
+                }
+            } else if (c == '/' && i + 1 < position && text.charAt(i + 1) == '/') {
+                lineComment = true;
+                i++;
+            } else if (c == '/' && i + 1 < position && text.charAt(i + 1) == '*') {
+                blockComment = true;
+                i++;
+            } else if (c == '"' || c == '\'') {
+                quote = c;
+            }
+        }
+        return lineComment || blockComment || quote != 0;
+    }
+
+    private static void extractMethod(Path source, int firstLine, int lastLine, String methodName) throws IOException {
+        String text = readUtf8(source);
+        String newline = text.contains("\r\n") ? "\r\n" : "\n";
+        String[] lines = text.split("\\r?\\n", -1);
+        if (firstLine < 1 || lastLine < firstLine || lastLine > lines.length) {
+            throw new IllegalArgumentException("диапазон строк выходит за пределы файла.");
+        }
+        int endOffset = -1;
+        for (int i = lines.length - 1; i >= 0; i--) {
+            if (lines[i].trim().equals("}") || lines[i].trim().startsWith("}")) {
+                endOffset = i;
+                break;
+            }
+        }
+        if (endOffset < 0) {
+            throw new IllegalArgumentException("конечная фигурная скобка класса не найдена.");
+        }
+        StringBuilder selected = new StringBuilder();
+        for (int i = firstLine - 1; i < lastLine; i++) {
+            if (selected.length() > 0) {
+                selected.append(newline);
+            }
+            selected.append(lines[i]);
+        }
+        String indent = selected.length() == 0 ? "" : selected.substring(0, selected.indexOf(selected.toString().trim()) == 0
+                ? 0 : selected.indexOf(selected.toString().trim()));
+        String callIndent = "";
+        for (int i = 0; i < lines[firstLine - 1].length(); i++) {
+            char c = lines[firstLine - 1].charAt(i);
+            if (c == ' ' || c == '\t') {
+                callIndent += c;
+            } else {
+                break;
+            }
+        }
+        StringBuilder method = new StringBuilder();
+        method.append(newline).append(callIndent).append("private void ").append(methodName).append("() {").append(newline);
+        for (int i = firstLine - 1; i < lastLine; i++) {
+            method.append(lines[i]).append(newline);
+        }
+        method.append(callIndent).append("}").append(newline);
+
+        StringBuilder result = new StringBuilder();
+        for (int i = 0; i < lines.length; i++) {
+            if (i == firstLine - 1) {
+                result.append(callIndent).append(methodName).append("();").append(newline);
+            } else if (i >= firstLine && i < lastLine) {
+                continue;
+            }
+            if (i == endOffset) {
+                result.append(method);
+            }
+            if (i < lines.length) {
+                result.append(lines[i]);
+                if (i < lines.length - 1) {
+                    result.append(newline);
+                }
+            }
+        }
+        Files.write(source, result.toString().getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static void organizeImports(Path source) throws IOException {
+        String text = readUtf8(source);
+        String newline = text.contains("\r\n") ? "\r\n" : "\n";
+        String[] lines = text.split("\\r?\\n", -1);
+        List<String> imports = new ArrayList<>();
+        StringBuilder body = new StringBuilder();
+        for (String line : lines) {
+            String trimmed = line.trim();
+            if (trimmed.startsWith("import ") && trimmed.endsWith(";")) {
+                imports.add(trimmed);
+            } else {
+                if (body.length() > 0) {
+                    body.append(newline);
+                }
+                body.append(line);
+            }
+        }
+        imports.sort(String::compareTo);
+        List<String> uniqueImports = new ArrayList<>();
+        for (String importLine : imports) {
+            if (!uniqueImports.contains(importLine)) {
+                String importedName = importLine.substring(importLine.indexOf(' ') + 1,
+                        importLine.length() - 1).trim();
+                String simpleName;
+                if (importedName.startsWith("static ")) {
+                    simpleName = importedName.substring("static ".length());
+                    simpleName = simpleName.substring(simpleName.lastIndexOf('.') + 1);
+                } else {
+                    simpleName = importedName.substring(importedName.lastIndexOf('.') + 1);
+                }
+                if (!"*".equals(simpleName) && body.toString().matches("(?s).*\\b"
+                        + Pattern.quote(simpleName) + "\\b.*")) {
+                    uniqueImports.add(importLine);
+                } else if ("*".equals(simpleName)) {
+                    uniqueImports.add(importLine);
+                }
+            }
+        }
+        int packageEnd = body.indexOf(newline);
+        String packageLine = "";
+        String rest = body.toString();
+        if (rest.startsWith("package ") && packageEnd >= 0) {
+            packageLine = rest.substring(0, packageEnd);
+            rest = rest.substring(packageEnd + newline.length());
+        }
+        StringBuilder result = new StringBuilder();
+        if (!packageLine.isEmpty()) {
+            result.append(packageLine).append(newline).append(newline);
+        }
+        for (String importLine : uniqueImports) {
+            result.append(importLine).append(newline);
+        }
+        if (!uniqueImports.isEmpty()) {
+            result.append(newline);
+        }
+        result.append(rest);
+        Files.write(source, result.toString().getBytes(StandardCharsets.UTF_8));
+    }
+
     private static void printHelp() {
         System.out.println("JForge Compiler Studio " + VERSION);
         System.out.println("Добро пожаловать в компилятор JForge Compiler Studio. Ознакомьтесь как использавать этот компилятор");
@@ -1176,6 +1514,11 @@ public class compiler {
         System.out.println("  java compiler fix <файл.java>         применить безопасное форматирование и проверить");
         System.out.println("  java compiler analyzers <файл.java>    технический AST-анализ, метрики и диагностика");
         System.out.println("  java compiler classify <файл.java>     определить типы переменных, методов и типов данных");
+        System.out.println("  java compiler refactor rename <файл.java> <старое_имя> <новое_имя>");
+        System.out.println("  java compiler refactor extract-variable <файл.java> <имя> <выражение>");
+        System.out.println("  java compiler refactor extract-method <файл.java> <первая_строка> <последняя_строка> <имя>");
+        System.out.println("  java compiler refactor organize-imports <файл.java>");
+        System.out.println("  java compiler refactor format <файл.java>");
         System.out.println("  java compiler results                  показать последние результаты анализаторов");
         System.out.println("  java compiler packages [list]           обнаружить Maven/Gradle и wrapper-файлы");
         System.out.println("  java compiler packages maven <команда>  запустить Maven");
@@ -2206,6 +2549,11 @@ public class compiler {
             addToolbarButton(toolbar, "Проверить", () -> runSelectedFileCommand("check"));
             addToolbarButton(toolbar, "Анализ", () -> runSelectedFileCommand("analyze"));
             addToolbarButton(toolbar, "Компилировать", () -> runSelectedFileCommand("compile"));
+            addToolbarButton(toolbar, "Переименовать", this::requestRenameRefactor);
+            addToolbarButton(toolbar, "Извлечь переменную", this::requestExtractVariableRefactor);
+            addToolbarButton(toolbar, "Извлечь метод", this::requestExtractMethodRefactor);
+            addToolbarButton(toolbar, "Организовать импорты", this::runOrganizeImportsRefactor);
+            addToolbarButton(toolbar, "Рефакторинг форматирования", this::runFormatRefactor);
             addToolbarButton(toolbar, "Maven", () -> requestBuildToolCommand("maven"));
             addToolbarButton(toolbar, "Gradle", () -> requestBuildToolCommand("gradle"));
             addToolbarButton(toolbar, "Настройки", () -> setCommand("settings"));
@@ -2214,6 +2562,12 @@ public class compiler {
             addToolbarButton(toolbar, "Сеансы использования", this::showSessionManager);
             addToolbarButton(toolbar, "Очистить", () -> console.setText(""));
             addToolbarButton(toolbar, "Выйти из GUI Swing", this::requestExit);
+
+            JScrollPane toolbarScroll = new JScrollPane(toolbar,
+                    JScrollPane.VERTICAL_SCROLLBAR_NEVER,
+                    JScrollPane.HORIZONTAL_SCROLLBAR_AS_NEEDED);
+            toolbarScroll.setBorder(BorderFactory.createEmptyBorder());
+            toolbarScroll.getHorizontalScrollBar().setUnitIncrement(24);
 
             console.setEditable(false);
             console.setLineWrap(false);
@@ -2227,7 +2581,7 @@ public class compiler {
 
             JPanel consolePanel = new JPanel(new BorderLayout(0, 4));
             consolePanel.setOpaque(false);
-            consolePanel.add(toolbar, BorderLayout.NORTH);
+            consolePanel.add(toolbarScroll, BorderLayout.NORTH);
             consolePanel.add(consoleScroll, BorderLayout.CENTER);
 
             JLabel prompt = new JLabel("java>");
@@ -2269,6 +2623,81 @@ public class compiler {
             JButton button = new JButton(label);
             button.addActionListener(event -> action.run());
             toolbar.add(button);
+        }
+
+        private void ensureSelectedSourceFile() {
+            if (selectedSourceFile == null) {
+                chooseSourceFile();
+            }
+        }
+
+        private void requestRenameRefactor() {
+            ensureSelectedSourceFile();
+            if (selectedSourceFile == null) {
+                return;
+            }
+            String oldName = JOptionPane.showInputDialog(frame, "Имя для переименования:");
+            if (oldName == null || oldName.trim().isEmpty()) {
+                return;
+            }
+            String newName = JOptionPane.showInputDialog(frame,
+                    "Новое имя для '" + oldName.trim() + "':");
+            if (newName == null || newName.trim().isEmpty()) {
+                return;
+            }
+            setCommand("refactor rename \"" + selectedSourceFile + "\" "
+                    + oldName.trim() + " " + newName.trim());
+        }
+
+        private void requestExtractVariableRefactor() {
+            ensureSelectedSourceFile();
+            if (selectedSourceFile == null) {
+                return;
+            }
+            String name = JOptionPane.showInputDialog(frame, "Имя новой переменной:");
+            if (name == null || name.trim().isEmpty()) {
+                return;
+            }
+            String expression = JOptionPane.showInputDialog(frame,
+                    "Выражение для извлечения:");
+            if (expression == null || expression.trim().isEmpty()) {
+                return;
+            }
+            setCommand("refactor extract-variable \"" + selectedSourceFile + "\" "
+                    + name.trim() + " " + expression.trim());
+        }
+
+        private void requestExtractMethodRefactor() {
+            ensureSelectedSourceFile();
+            if (selectedSourceFile == null) {
+                return;
+            }
+            String firstLine = JOptionPane.showInputDialog(frame, "Первая строка фрагмента:");
+            String lastLine = firstLine == null
+                    ? null : JOptionPane.showInputDialog(frame, "Последняя строка фрагмента:");
+            String name = lastLine == null
+                    ? null : JOptionPane.showInputDialog(frame, "Имя нового метода:");
+            if (firstLine == null || lastLine == null || name == null
+                    || firstLine.trim().isEmpty() || lastLine.trim().isEmpty()
+                    || name.trim().isEmpty()) {
+                return;
+            }
+            setCommand("refactor extract-method \"" + selectedSourceFile + "\" "
+                    + firstLine.trim() + " " + lastLine.trim() + " " + name.trim());
+        }
+
+        private void runOrganizeImportsRefactor() {
+            ensureSelectedSourceFile();
+            if (selectedSourceFile != null) {
+                setCommand("refactor organize-imports \"" + selectedSourceFile + "\"");
+            }
+        }
+
+        private void runFormatRefactor() {
+            ensureSelectedSourceFile();
+            if (selectedSourceFile != null) {
+                setCommand("refactor format \"" + selectedSourceFile + "\"");
+            }
         }
 
         private void openSqlConsole() {
@@ -2627,7 +3056,7 @@ public class compiler {
             addManagementButton(sessionToolbar, renameButton, this::renameSelectedSession);
             addManagementButton(sessionToolbar, deleteButton, this::deleteSelectedSession);
             addManagementButton(sessionToolbar, "Обновить список", this::refreshSessions);
-            oracleButton.setText(databaseConnection == null ? "Подключить Oracle" : "Oracle подключена");
+            oracleButton.setText(databaseConnection == null ? "Подключить Oracle" : "Oracle успешно подключена");
             oracleButton.setEnabled(databaseConnection == null);
             addManagementButton(sessionToolbar, oracleButton, this::connectOracle);
 
