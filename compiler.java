@@ -1024,6 +1024,15 @@ public class compiler {
                 throw new IOException("Некорректное значение lintEnabled в " + COMPILER_SETTINGS + ".");
             }
             settings.lintEnabled = Boolean.parseBoolean(lintEnabled);
+            String dontShowGuiExitConfirmation = properties.getProperty(
+                    "dontShowGuiExitConfirmation",
+                    Boolean.toString(settings.dontShowGuiExitConfirmation));
+            if (!"true".equalsIgnoreCase(dontShowGuiExitConfirmation)
+                    && !"false".equalsIgnoreCase(dontShowGuiExitConfirmation)) {
+                throw new IOException(
+                        "Некорректное значение dontShowGuiExitConfirmation в " + COMPILER_SETTINGS + ".");
+            }
+            settings.dontShowGuiExitConfirmation = Boolean.parseBoolean(dontShowGuiExitConfirmation);
         }
         validateCompilerSettings(settings);
         return settings;
@@ -1035,6 +1044,8 @@ public class compiler {
         properties.setProperty("outputDirectory", settings.outputDirectory);
         properties.setProperty("release", settings.release);
         properties.setProperty("lintEnabled", Boolean.toString(settings.lintEnabled));
+        properties.setProperty("dontShowGuiExitConfirmation",
+                Boolean.toString(settings.dontShowGuiExitConfirmation));
         Files.createDirectories(COMPILER_SETTINGS.getParent());
         try (OutputStream output = Files.newOutputStream(COMPILER_SETTINGS)) {
             properties.store(output, "JForge Compiler Studio settings");
@@ -1542,7 +1553,7 @@ public class compiler {
         System.out.println("----НАШ ОФИЦИАЛЬНЫЙ САЙТ----");
         System.out.println("https://sites.google.com/view/javacompilerscriptsmanager/%D0%B3%D0%BB%D0%B0%D0%B2%D0%BD%D0%B0%D1%8F");
         System.out.println("----Помогайте нам с компилятором----");
-        System.out.println("Привет, мы компания Shainn Systems. И мы хотим чтобы наш компилятор стал полезным и профессиональным для удобства с работой Java. Если вы хотите нам помочь, оставьте нам комментарий к нашему исходному коду GitHub. Спасибо!");
+        System.out.println("Привет, мы инди-студия Shainn Systems. И мы хотим чтобы наш компилятор стал полезным и профессиональным для удобства с работой Java. Если вы хотите нам помочь, оставьте нам комментарий к нашему исходному коду GitHub. Спасибо!");
     }
 
     private static void openDukeAiChat() {
@@ -2547,7 +2558,7 @@ public class compiler {
 
             JPanel toolbar = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 8));
             toolbar.setBackground(root.getBackground());
-            addToolbarButton(toolbar, "Справка", () -> setCommand("help"));
+            addToolbarButton(toolbar, "Помощь", () -> setCommand("help"));
             addToolbarButton(toolbar, "Выбрать Java-файл", this::chooseSourceFile);
             addToolbarButton(toolbar, "Проверить", () -> runSelectedFileCommand("check"));
             addToolbarButton(toolbar, "Анализ", () -> runSelectedFileCommand("analyze"));
@@ -2617,7 +2628,7 @@ public class compiler {
             });
 
             appendOutput("JForge Compiler Studio " + VERSION + System.lineSeparator()
-                    + "Консоль готова. Введите help для списка команд. Команды Maven и Gradle доступны "
+                    + "Здравствуйте! Консоль готова. Введите help для списка команд. Команды Maven и Gradle доступны "
                     + "через packages maven <команда> и packages gradle <команда>."
                     + System.lineSeparator());
         }
@@ -2941,13 +2952,31 @@ public class compiler {
                         "Команда выполняется", JOptionPane.INFORMATION_MESSAGE);
                 return;
             }
-            Object[] options = {"Да", "Нет"};
-            int answer = JOptionPane.showOptionDialog(frame, "Выйти из режима GUI Swing?",
-                    "Выход из GUI Swing", JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE,
-                    null, options, options[1]);
-            if (answer != 0) {
+
+            try {
+                CompilerSettings settings = loadCompilerSettings();
+                if (!settings.dontShowGuiExitConfirmation) {
+                    JCheckBox dontShowAgain = new JCheckBox("Больше не показывать");
+                    Object[] message = {"Выйти из режима GUI Swing?", dontShowAgain};
+                    Object[] options = {"Да", "Нет"};
+                    int answer = JOptionPane.showOptionDialog(frame, message,
+                            "Выход из GUI Swing", JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE,
+                            null, options, options[1]);
+                    if (answer != 0) {
+                        return;
+                    }
+                    if (dontShowAgain.isSelected()) {
+                        settings.dontShowGuiExitConfirmation = true;
+                        saveCompilerSettings(settings);
+                    }
+                }
+            } catch (IOException | IllegalArgumentException e) {
+                JOptionPane.showMessageDialog(frame,
+                        "Не удалось загрузить или сохранить настройку выхода: " + e.getMessage(),
+                        "Ошибка настройки", JOptionPane.ERROR_MESSAGE);
                 return;
             }
+
             try {
                 String warning = saveSession(currentSession);
                 if (!warning.isEmpty()) {
@@ -3805,6 +3834,7 @@ public class compiler {
         private String outputDirectory = "out";
         private String release = "";
         private boolean lintEnabled = true;
+        private boolean dontShowGuiExitConfirmation;
     }
 
     private static final class CompilerSettingsDialog {
