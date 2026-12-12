@@ -1552,8 +1552,6 @@ public class compiler {
         System.out.println("Посетите наш официальный сайт JForge Compiler Studio");
         System.out.println("----НАШ ОФИЦИАЛЬНЫЙ САЙТ----");
         System.out.println("https://sites.google.com/view/javacompilerscriptsmanager/%D0%B3%D0%BB%D0%B0%D0%B2%D0%BD%D0%B0%D1%8F");
-        System.out.println("----Помогайте нам с компилятором----");
-        System.out.println("Привет, мы инди-студия Shainn Systems. И мы хотим чтобы наш компилятор стал полезным и профессиональным для удобства с работой Java. Если вы хотите нам помочь, оставьте нам комментарий к нашему исходному коду GitHub. Спасибо!");
     }
 
     private static void openDukeAiChat() {
@@ -3642,7 +3640,7 @@ public class compiler {
         }
 
         private void append(String category, String name, String type, Tree tree) {
-            long start = positions.getStartPosition(tree);
+            long start = positions.getStartPosition(unit, tree);
             long line = start < 0 ? -1 : unit.getLineMap().getLineNumber(start);
             classifications.append(category).append(": ").append(name);
             if (!type.isEmpty()) {
@@ -4006,7 +4004,7 @@ public class compiler {
             JButton browseButton = new JButton("Обзор...");
             browseButton.addActionListener(event -> chooseDriver());
             driverField.add(browseButton, BorderLayout.EAST);
-            addField(form, "Путь к JDBC-драйверу", driverField);
+            addField(form, "JDBC-драйвер", driverField);
             addField(form, "JDBC URL (для другой СУБД)", jdbcUrl);
             addField(form, "", withoutUser);
             return form;
@@ -4501,7 +4499,7 @@ public class compiler {
             for (int i = 0; i < currentDepth; i++) {
                 System.out.print("  ");
             }
-            long start = positions.getStartPosition(tree);
+            long start = positions.getStartPosition(unit, tree);
             long line = start < 0 ? -1 : unit.getLineMap().getLineNumber(start);
             System.out.println(tree.getKind() + (line > 0 ? " (строка " + line + ")" : ""));
             return super.scan(tree, currentDepth + 1);
