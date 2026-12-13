@@ -67,6 +67,7 @@ import javax.swing.JTextArea;
 import javax.swing.JTextField;
 import javax.swing.SwingUtilities;
 import javax.swing.SwingWorker;
+import javax.swing.Timer;
 import javax.swing.table.DefaultTableModel;
 import javax.swing.filechooser.FileNameExtensionFilter;
 import java.awt.BorderLayout;
@@ -76,13 +77,17 @@ import java.awt.Component;
 import java.awt.Font;
 import java.awt.FlowLayout;
 import java.awt.Frame;
+import java.awt.Graphics;
 import java.awt.GridLayout;
 import java.awt.GraphicsEnvironment;
+import java.awt.Image;
 import java.awt.event.FocusAdapter;
 import java.awt.event.FocusEvent;
 import java.awt.event.WindowAdapter;
 import java.awt.event.WindowEvent;
 
+import java.awt.image.BufferedImage;
+import javax.imageio.ImageIO;
 import javax.lang.model.element.Element;
 import javax.lang.model.element.ElementKind;
 import javax.lang.model.element.ExecutableElement;
@@ -299,7 +304,7 @@ public class compiler {
             if (GraphicsEnvironment.isHeadless()) {
                 throw new IllegalArgumentException("GUI Swing недоступен в безоконной среде.");
             }
-            SwingUtilities.invokeLater(GuiSwingWindow::showWindow);
+            SwingUtilities.invokeLater(compiler::showGuiSwingWithSplash);
             return 0;
         }
         if ("settings".equals(command)) {
@@ -321,6 +326,7 @@ public class compiler {
             }
             return 0;
         }
+
         if ("ai".equals(command)) {
             if (args.length == 1) {
                 openDukeAiChat();
@@ -495,6 +501,68 @@ public class compiler {
             }
         }
         return analyze(source, hasOption(args, "--tree"), null);
+    }
+
+    private static void showGuiSwingWithSplash() {
+        BufferedImage splashImage;
+        BufferedImage appIcon;
+        try {
+            splashImage = loadGuiSwingImage("gui-swing-splash.png");
+            appIcon = loadGuiSwingImage("gui-swing-icon.png");
+        } catch (IOException e) {
+            System.err.println("Не удалось загрузить графику GUI Swing: " + e.getMessage());
+            GuiSwingWindow.showWindow(null);
+            return;
+        }
+
+        Image scaledSplashImage = splashImage.getScaledInstance(640, 360, Image.SCALE_SMOOTH);
+        JFrame splash = new JFrame();
+        splash.setUndecorated(true);
+        JPanel background = new JPanel(new BorderLayout()) {
+            @Override
+            protected void paintComponent(Graphics graphics) {
+                super.paintComponent(graphics);
+                graphics.drawImage(scaledSplashImage, 0, 0, this);
+            }
+        };
+        JLabel loadingLabel = new JLabel("Загрузка...");
+        loadingLabel.setForeground(Color.WHITE);
+        loadingLabel.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 18));
+        loadingLabel.setBorder(BorderFactory.createEmptyBorder(0, 20, 20, 0));
+        background.add(loadingLabel, BorderLayout.SOUTH);
+        splash.setContentPane(background);
+        splash.setSize(640, 360);
+        splash.setLocationRelativeTo(null);
+        splash.setVisible(true);
+
+        Timer timer = new Timer(5000, event -> {
+            splash.dispose();
+            GuiSwingWindow.showWindow(appIcon);
+        });
+        timer.setRepeats(false);
+        timer.start();
+    }
+
+    private static BufferedImage loadGuiSwingImage(String fileName) throws IOException {
+        String resourcePath = "/assets/" + fileName;
+        URL resource = compiler.class.getResource(resourcePath);
+        if (resource != null) {
+            BufferedImage image = ImageIO.read(resource);
+            if (image != null) {
+                return image;
+            }
+            throw new IOException("неподдерживаемый формат изображения: " + resourcePath);
+        }
+
+        Path imagePath = Paths.get("assets", fileName);
+        if (Files.isRegularFile(imagePath)) {
+            BufferedImage image = ImageIO.read(imagePath.toFile());
+            if (image != null) {
+                return image;
+            }
+        }
+        throw new IOException("не найден ресурс " + resourcePath + " (ожидался файл "
+                + imagePath.toAbsolutePath() + ")");
     }
 
     private static void runSqlCli() throws IOException {
@@ -2506,11 +2574,14 @@ public class compiler {
         private Path selectedSourceFile;
         private boolean commandRunning;
 
-        private static void showWindow() {
-            new GuiSwingWindow().show();
+        private static void showWindow(Image appIcon) {
+            new GuiSwingWindow(appIcon).show();
         }
 
-        private GuiSwingWindow() {
+        private GuiSwingWindow(Image appIcon) {
+            if (appIcon != null) {
+                frame.setIconImage(appIcon);
+            }
             buildWindow();
         }
 
