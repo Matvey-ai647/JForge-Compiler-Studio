@@ -117,7 +117,7 @@ import com.sun.source.util.Trees;
  * Написано в среде разработки VS Code, протестировано на Intellij IDEA
  */
 public class compiler {
-    private static final String VERSION = "4.19.5";
+    private static final String VERSION = "5.22.6";
     private static final Path ANALYZER_RESULTS = Paths.get("compiler-analyzer-results.txt");
     private static final Path DEBUG_RESULTS = Paths.get("compiler-debug-results.txt");
     private static final Path COMPILER_SETTINGS = Paths.get(System.getProperty("user.home"),
