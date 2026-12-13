@@ -2556,6 +2556,7 @@ public class compiler {
 
             JPanel toolbar = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 8));
             toolbar.setBackground(root.getBackground());
+            toolbar.setBorder(BorderFactory.createEmptyBorder(0, 0, 14, 0));
             addToolbarButton(toolbar, "Помощь", () -> setCommand("help"));
             addToolbarButton(toolbar, "Выбрать Java-файл", this::chooseSourceFile);
             addToolbarButton(toolbar, "Проверить", () -> runSelectedFileCommand("check"));
