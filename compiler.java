@@ -2547,7 +2547,7 @@ public class compiler {
             title.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 25));
             JLabel subtitle = new JLabel("<html><div style='width: 900px;'>Вы перешли в режим GUI Swing. "
                     + "В этом режиме вы можете пользоваться консолью, интеграцию с Maven и Gradle, "
-                    + "полными режимами, режим интерактивной консоли и другое.</div></html>");
+                    + "полными режимами интерактивной консоли и другое.</div></html>");
             subtitle.setForeground(new Color(220, 229, 241));
             subtitle.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 14));
             subtitle.setBorder(BorderFactory.createEmptyBorder(8, 0, 0, 0));
@@ -2569,6 +2569,7 @@ public class compiler {
             addToolbarButton(toolbar, "Рефакторинг форматирования", this::runFormatRefactor);
             addToolbarButton(toolbar, "Maven", () -> requestBuildToolCommand("maven"));
             addToolbarButton(toolbar, "Gradle", () -> requestBuildToolCommand("gradle"));
+            addToolbarButton(toolbar, "Менеджеры пакетов", () -> setCommand("packages list"));
             addToolbarButton(toolbar, "Настройки", () -> setCommand("settings"));
             addToolbarButton(toolbar, "SQL-консоль", this::openSqlConsole);
             addToolbarButton(toolbar, "Duke AI Assistant", this::openDukeAiChat);
