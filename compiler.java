@@ -511,6 +511,7 @@ public class compiler {
             appIcon = loadGuiSwingImage("gui-swing-icon.png");
         } catch (IOException e) {
             System.err.println("Не удалось загрузить графику GUI Swing: " + e.getMessage());
+            System.err.println("Возможно повреждена библиотека Java Swing или графика неправильно настроена. Обратитесь к службе поддержки");
             GuiSwingWindow.showWindow(null);
             return;
         }
