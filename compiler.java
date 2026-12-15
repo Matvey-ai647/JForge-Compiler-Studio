@@ -56,6 +56,7 @@ import javax.swing.JDialog;
 import javax.swing.JFileChooser;
 import javax.swing.JFrame;
 import javax.swing.JLabel;
+import javax.swing.JList;
 import javax.swing.JOptionPane;
 import javax.swing.JPanel;
 import javax.swing.JPasswordField;
@@ -295,6 +296,15 @@ public class compiler {
         String command = args[0].toLowerCase(Locale.ROOT);
         if ("help".equals(command) || "--help".equals(command) || "-h".equals(command)) {
             printHelp();
+            return 0;
+        }
+        if ("reference".equals(command)) {
+            if (args.length != 3 || !"knowledge".equalsIgnoreCase(args[1])
+                    || !"base".equalsIgnoreCase(args[2])) {
+                throw new IllegalArgumentException(
+                        "использование: java compiler reference knowledge base");
+            }
+            showReferenceKnowledgeBase();
             return 0;
         }
         if ("gui".equals(command)) {
@@ -1580,6 +1590,7 @@ public class compiler {
         System.out.println("  java compiler cli                     CLI-режим без графического интерфейса");
         System.out.println("  java compiler --cli                   CLI-режим без графического интерфейса");
         System.out.println("  java compiler gui swing               открыть GUI Swing");
+        System.out.println("  java compiler reference knowledge base  открыть JForge Help Center");
         System.out.println("  java compiler ai                      открыть чат Duke AI Assistant");
         System.out.println("  java compiler settings                открыть настройки компилятора");
         System.out.println("  java compiler ai <вопрос>             задать вопрос локальной модели");
@@ -1634,6 +1645,22 @@ public class compiler {
             throw new IllegalArgumentException("Открытие чата Duke AI Assistant было прервано.", e);
         } catch (InvocationTargetException e) {
             throw new IllegalArgumentException("Не удалось открыть чат Duke AI Assistant: "
+                    + e.getCause().getMessage(), e.getCause());
+        }
+    }
+
+    private static void showReferenceKnowledgeBase() {
+        if (GraphicsEnvironment.isHeadless()) {
+            throw new IllegalArgumentException(
+                    "Справочную базу знаний нельзя открыть в безоконной среде.");
+        }
+        try {
+            SwingUtilities.invokeAndWait(ReferenceKnowledgeBaseWindow::showWindow);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalArgumentException("Открытие справочной базы знаний было прервано.", e);
+        } catch (InvocationTargetException e) {
+            throw new IllegalArgumentException("Не удалось открыть справочную базу знаний: "
                     + e.getCause().getMessage(), e.getCause());
         }
     }
@@ -2630,6 +2657,8 @@ public class compiler {
             toolbar.setBackground(root.getBackground());
             toolbar.setBorder(BorderFactory.createEmptyBorder(0, 0, 14, 0));
             addToolbarButton(toolbar, "Помощь", () -> setCommand("help"));
+            addToolbarButton(toolbar, "Справочная база знаний",
+                    () -> setCommand("reference knowledge base"));
             addToolbarButton(toolbar, "Выбрать Java-файл", this::chooseSourceFile);
             addToolbarButton(toolbar, "Проверить", () -> runSelectedFileCommand("check"));
             addToolbarButton(toolbar, "Анализ", () -> runSelectedFileCommand("analyze"));
@@ -3068,6 +3097,295 @@ public class compiler {
             }
             console.append(text);
             console.setCaretPosition(console.getDocument().getLength());
+        }
+    }
+
+    private static final class ReferenceKnowledgeBaseWindow {
+        private static final String[][] SECTIONS = {
+            {"Начало работы", """
+                JForge Help Center — справочный центр JForge Compiler Studio.
+
+                Для запуска из папки проекта используйте:
+                  java compiler.java
+
+                Чтобы открыть графический интерфейс:
+                  java compiler gui swing
+
+                В интерактивной консоли введите help, чтобы увидеть список доступных команд.
+                Для завершения интерактивного режима используйте exit.
+                """},
+            {"Команды и режимы", """
+                Основные способы работы:
+                  java compiler cli
+                Запускает консоль без графического интерфейса.
+
+                  java compiler check <файл.java>
+                Проверяет исходный файл и выводит диагностику.
+
+                  java compiler analyze <файл.java> [--tree]
+                Выполняет анализ, а с --tree также показывает дерево исходного кода.
+
+                  java compiler compile <файл.java> [--out <каталог>]
+                Проверяет и компилирует файл в каталог, заданный настройкой или --out.
+
+                Пути с пробелами заключайте в кавычки.
+                """},
+            {"Проверка и диагностика", """
+                check подходит для быстрой проверки синтаксиса. analyze показывает более подробный
+                отчет, включая ошибки и рекомендации; tree дополнительно выводит структуру программы.
+
+                Диагностика компилятора содержит тип сообщения и, если доступно, позицию в исходнике.
+                Сначала исправляйте сообщения ERROR, затем повторите проверку. Предупреждения могут
+                указывать на потенциальные проблемы, даже если исходник компилируется.
+                """},
+            {"Компиляция", """
+                Запустите:
+                  java compiler compile "путь к файлу.java"
+
+                Каталог вывода можно задать параметром:
+                  java compiler compile Main.java --out build\\classes
+
+                Для выполнения компиляции требуется JDK. Результат проверки и сведения о созданных
+                классах выводятся в консоль. Параметры целевой версии и каталога вывода находятся
+                в настройках компилятора.
+                """},
+            {"Исправление и форматирование", """
+                Команда:
+                  java compiler fix <файл.java>
+
+                выполняет безопасное форматирование: удаляет пробелы в конце строк и добавляет
+                завершающий перевод строки, после чего запускает проверку файла.
+
+                Перед изменениями сохраните важные данные или используйте систему контроля версий.
+                """},
+            {"Рефакторинг", """
+                Доступные операции вызываются через refactor:
+                  java compiler refactor rename <файл.java> <старое_имя> <новое_имя>
+                  java compiler refactor extract-variable <файл.java> <имя> <выражение>
+                  java compiler refactor extract-method <файл.java> <первая_строка> <последняя_строка> <имя>
+                  java compiler refactor organize-imports <файл.java>
+                  java compiler refactor format <файл.java>
+
+                В GUI выберите файл, затем используйте соответствующую кнопку. Проверьте результат
+                и повторно выполните check или analyze.
+                """},
+            {"AST-анализ и классификация", """
+                java compiler analyzers <файл.java>
+                Запускает технический AST-анализ, метрики и диагностику.
+
+                java compiler classify <файл.java>
+                Показывает классификацию переменных, методов и типов данных.
+
+                java compiler tree <файл.java>
+                Выводит структурное дерево программы.
+
+                Результаты последнего анализа можно просмотреть командой:
+                  java compiler results
+                """},
+            {"Maven и Gradle", """
+                Сначала обнаружьте build-файлы:
+                  java compiler packages list
+
+                Затем выполните команду сборщика:
+                  java compiler packages maven test
+                  java compiler packages gradle build
+
+                В GUI используйте кнопки Maven или Gradle и введите команду сборки. Для проекта
+                обычно предпочтительны Maven/Gradle wrapper-файлы, если они настроены.
+                """},
+            {"Запуск и отладка", """
+                Команда debug проверяет, компилирует и запускает Java-программу:
+                  java compiler debug <файл.java>
+
+                Аргументы программы указываются после разделителя --:
+                  java compiler debug Main.java -- first second
+
+                Последний отчет можно посмотреть командой java compiler debug-results.
+                Запускайте только исходники, которым доверяете.
+                """},
+            {"Настройки и сеансы", """
+                Откройте настройки:
+                  java compiler settings
+
+                Там доступны параметры компиляции, включая каталог вывода и целевую версию Java.
+
+                Команда history показывает сохраненные сеансы, а session <номер> открывает выбранный.
+                В GUI кнопка «Сеансы использования» позволяет просматривать и переключать сеансы.
+                """},
+            {"Подключение базы данных и SQL", """
+                Подключение настраивается командой:
+                  java compiler connection database
+
+                После успешного подключения команда java compiler sql открывает SQL-консоль.
+                Для терминального режима используйте java compiler sql --cli.
+
+                Интерактивный SQL выполняет запросы к выбранному подключению. Проверяйте запрос
+                и выбранную базу перед выполнением операций, изменяющих данные.
+                """},
+            {"Duke AI Assistant", """
+                Duke AI Assistant можно открыть командой:
+                  java compiler ai
+
+                Он работает с локальной моделью Ollama. Для начала настройте Ollama и установите
+                совместимую модель, например qwen2.5-coder:7b. Адрес сервера и имя модели
+                настраиваются переменными DUKE_AI_ENDPOINT и DUKE_AI_MODEL.
+
+                Ответы ИИ могут содержать ошибки — проверяйте рекомендации и тестируйте изменения.
+                """},
+            {"Типичные проблемы", """
+                «GUI Swing недоступен» — приложение запущено в безоконной среде. Используйте CLI
+                или запустите программу в окружении с графическим интерфейсом.
+
+                «Не найден компилятор Java» — проверьте установку JDK и переменную PATH.
+
+                Ошибка пути к файлу — проверьте текущую папку, расширение .java и кавычки вокруг
+                путей, содержащих пробелы.
+
+                Ошибка Maven/Gradle — проверьте build-файл, wrapper и доступность нужных зависимостей.
+                Для подробностей выполните команду заново и прочитайте полный вывод.
+                """},
+            {"История разработки", """
+                JForge Compiler Studio написан на Java с Dockerfile для того чтобы JDK не сбивал задачи и правильно работал.
+                Разработка компилятора JForge началась 13 ноября 2026 года. Первый выпуск был версией 1.0.0 с JDK 8. Сейчас выпуск последней версии с JDK 27.
+
+                Потребуется JDK 17 или новее. Убедитесь что JDK установлен и доступен в переменной PATH. Для проверки выполните java -version.
+
+                
+                """},
+            {"Ресурсы", """
+                Ресурсы находятся в репозитории GitHub проекта JForge Compiler Studio.
+
+                Ссылка на репозиторий GitHub находятся в разделе "Быстрые ссылки"
+                
+                
+            """},
+            {"Быстрые ссылки", """
+                Полный список команд:
+                  java compiler help
+
+                Открыть JForge Help Center:
+                  java compiler reference knowledge base
+
+                Репозиторий проекта на GitHub:
+                https://github.com/Matvey-ai647/JForge-Compiler-Studio
+                """}
+        };
+
+        private final JFrame frame = new JFrame("JForge Help Center");
+        private final JTextField searchField = new JTextField();
+        private final JList<String> sectionList = new JList<>();
+        private final JLabel sectionTitle = new JLabel("Выберите раздел");
+        private final JTextArea sectionContent = new JTextArea();
+
+        private static void showWindow() {
+            new ReferenceKnowledgeBaseWindow().frame.setVisible(true);
+        }
+
+        private ReferenceKnowledgeBaseWindow() {
+            frame.setDefaultCloseOperation(JFrame.DISPOSE_ON_CLOSE);
+            frame.setMinimumSize(new java.awt.Dimension(760, 520));
+            frame.setSize(980, 680);
+            frame.setLocationRelativeTo(null);
+
+            JPanel root = new JPanel(new BorderLayout(12, 12));
+            root.setBorder(BorderFactory.createEmptyBorder(18, 18, 18, 18));
+            root.setBackground(new Color(242, 245, 249));
+
+            JPanel header = new JPanel();
+            header.setLayout(new BoxLayout(header, BoxLayout.Y_AXIS));
+            header.setBackground(new Color(30, 45, 68));
+            header.setBorder(BorderFactory.createEmptyBorder(16, 20, 16, 20));
+            JLabel title = new JLabel("Добро пожаловать в JForge Help Center");
+            title.setForeground(Color.WHITE);
+            title.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 25));
+            JLabel subtitle = new JLabel("Справочная база знаний JForge Compiler Studio");
+            subtitle.setForeground(new Color(220, 229, 241));
+            subtitle.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 14));
+            subtitle.setBorder(BorderFactory.createEmptyBorder(7, 0, 0, 0));
+            header.add(title);
+            header.add(subtitle);
+
+            JPanel navigation = new JPanel(new BorderLayout(0, 8));
+            navigation.setBackground(Color.WHITE);
+            navigation.setBorder(BorderFactory.createCompoundBorder(
+                    BorderFactory.createLineBorder(new Color(210, 218, 228)),
+                    BorderFactory.createEmptyBorder(10, 10, 10, 10)));
+            searchField.setToolTipText("Поиск по названию и содержимому разделов");
+            searchField.addActionListener(event -> filterSections());
+            JButton searchButton = new JButton("Найти");
+            searchButton.addActionListener(event -> filterSections());
+            JPanel searchPanel = new JPanel(new BorderLayout(6, 0));
+            searchPanel.add(searchField, BorderLayout.CENTER);
+            searchPanel.add(searchButton, BorderLayout.EAST);
+            sectionList.setSelectionMode(javax.swing.ListSelectionModel.SINGLE_SELECTION);
+            sectionList.addListSelectionListener(event -> {
+                if (!event.getValueIsAdjusting()) {
+                    showSelectedSection();
+                }
+            });
+            navigation.add(searchPanel, BorderLayout.NORTH);
+            navigation.add(new JScrollPane(sectionList), BorderLayout.CENTER);
+
+            JPanel article = new JPanel(new BorderLayout(0, 10));
+            article.setBackground(Color.WHITE);
+            article.setBorder(BorderFactory.createCompoundBorder(
+                    BorderFactory.createLineBorder(new Color(210, 218, 228)),
+                    BorderFactory.createEmptyBorder(16, 18, 16, 18)));
+            sectionTitle.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 20));
+            sectionContent.setEditable(false);
+            sectionContent.setLineWrap(true);
+            sectionContent.setWrapStyleWord(true);
+            sectionContent.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 14));
+            sectionContent.setBackground(Color.WHITE);
+            article.add(sectionTitle, BorderLayout.NORTH);
+            article.add(new JScrollPane(sectionContent), BorderLayout.CENTER);
+
+            JSplitPane splitPane = new JSplitPane(JSplitPane.HORIZONTAL_SPLIT, navigation, article);
+            splitPane.setResizeWeight(0.28);
+            splitPane.setDividerLocation(250);
+            splitPane.setBorder(null);
+            root.add(header, BorderLayout.NORTH);
+            root.add(splitPane, BorderLayout.CENTER);
+            frame.setContentPane(root);
+
+            filterSections();
+            if (!sectionList.isSelectionEmpty()) {
+                sectionList.setSelectedIndex(0);
+            }
+        }
+
+        private void filterSections() {
+            String query = searchField.getText().trim().toLowerCase(Locale.ROOT);
+            List<String> matchingTitles = new ArrayList<>();
+            for (String[] section : SECTIONS) {
+                if (query.isEmpty()
+                        || section[0].toLowerCase(Locale.ROOT).contains(query)
+                        || section[1].toLowerCase(Locale.ROOT).contains(query)) {
+                    matchingTitles.add(section[0]);
+                }
+            }
+            sectionList.setListData(matchingTitles.toArray(new String[0]));
+            if (!matchingTitles.isEmpty()) {
+                sectionList.setSelectedIndex(0);
+            } else {
+                sectionTitle.setText("Ничего не найдено");
+                sectionContent.setText("Попробуйте ввести ключевые слова или фразы названия разделов. Если нет нужного раздела, обратитесь в центр разработки");
+            }
+        }
+
+        private void showSelectedSection() {
+            String selectedTitle = sectionList.getSelectedValue();
+            if (selectedTitle == null) {
+                return;
+            }
+            for (String[] section : SECTIONS) {
+                if (section[0].equals(selectedTitle)) {
+                    sectionTitle.setText(section[0]);
+                    sectionContent.setText(section[1].strip());
+                    sectionContent.setCaretPosition(0);
+                    return;
+                }
+            }
         }
     }
 
