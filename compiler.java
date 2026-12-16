@@ -46,17 +46,20 @@ import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
+import javax.swing.AbstractAction;
 import javax.swing.BorderFactory;
 import javax.swing.Box;
 import javax.swing.BoxLayout;
 import javax.swing.JButton;
 import javax.swing.JCheckBox;
 import javax.swing.JComboBox;
+import javax.swing.JComponent;
 import javax.swing.JDialog;
 import javax.swing.JFileChooser;
 import javax.swing.JFrame;
 import javax.swing.JLabel;
 import javax.swing.JList;
+import javax.swing.KeyStroke;
 import javax.swing.JOptionPane;
 import javax.swing.JPanel;
 import javax.swing.JPasswordField;
@@ -84,6 +87,8 @@ import java.awt.GraphicsEnvironment;
 import java.awt.Image;
 import java.awt.event.FocusAdapter;
 import java.awt.event.FocusEvent;
+import java.awt.event.InputEvent;
+import java.awt.event.KeyEvent;
 import java.awt.event.WindowAdapter;
 import java.awt.event.WindowEvent;
 
@@ -1590,7 +1595,7 @@ public class compiler {
         System.out.println("  java compiler cli                     CLI-режим без графического интерфейса");
         System.out.println("  java compiler --cli                   CLI-режим без графического интерфейса");
         System.out.println("  java compiler gui swing               открыть GUI Swing");
-        System.out.println("  java compiler reference knowledge base  открыть JForge Help Center");
+        System.out.println("  java compiler reference knowledge base  открыть базу знаний JForge Help Center");
         System.out.println("  java compiler ai                      открыть чат Duke AI Assistant");
         System.out.println("  java compiler settings                открыть настройки компилятора");
         System.out.println("  java compiler ai <вопрос>             задать вопрос локальной модели");
@@ -2721,6 +2726,24 @@ public class compiler {
             sourceChooser.setFileFilter(new FileNameExtensionFilter("Исходные файлы Java (*.java)", "java"));
             runButton.addActionListener(event -> submitCommand());
             commandField.addActionListener(event -> submitCommand());
+            bindShortcut(KeyEvent.VK_O, InputEvent.CTRL_DOWN_MASK,
+                    "choose-source-file", this::chooseSourceFile);
+            bindShortcut(KeyEvent.VK_ENTER, InputEvent.CTRL_DOWN_MASK,
+                    "submit-command", this::submitCommand);
+            bindShortcut(KeyEvent.VK_F1, 0,
+                    "open-help", () -> setCommand("reference knowledge base"));
+            bindShortcut(KeyEvent.VK_K, InputEvent.CTRL_DOWN_MASK | InputEvent.SHIFT_DOWN_MASK,
+                    "check-source-file", () -> runSelectedFileCommand("check"));
+            bindShortcut(KeyEvent.VK_A, InputEvent.CTRL_DOWN_MASK | InputEvent.SHIFT_DOWN_MASK,
+                    "analyze-source-file", () -> runSelectedFileCommand("analyze"));
+            bindShortcut(KeyEvent.VK_B, InputEvent.CTRL_DOWN_MASK | InputEvent.SHIFT_DOWN_MASK,
+                    "compile-source-file", () -> runSelectedFileCommand("compile"));
+            bindShortcut(KeyEvent.VK_L, InputEvent.CTRL_DOWN_MASK,
+                    "clear-console", () -> console.setText(""));
+            bindShortcut(KeyEvent.VK_COMMA, InputEvent.CTRL_DOWN_MASK,
+                    "open-settings", () -> setCommand("settings"));
+            bindShortcut(KeyEvent.VK_S, InputEvent.CTRL_DOWN_MASK | InputEvent.SHIFT_DOWN_MASK,
+                    "open-sessions", this::showSessionManager);
             frame.addWindowListener(new WindowAdapter() {
                 @Override
                 public void windowClosing(WindowEvent event) {
@@ -2732,6 +2755,18 @@ public class compiler {
                     + "Здравствуйте! Консоль готова. Введите help для списка команд. Команды Maven и Gradle доступны "
                     + "через packages maven <команда> и packages gradle <команда>."
                     + System.lineSeparator());
+        }
+
+        private void bindShortcut(int keyCode, int modifiers, String actionName, Runnable action) {
+            JComponent rootPane = frame.getRootPane();
+            rootPane.getInputMap(JComponent.WHEN_IN_FOCUSED_WINDOW)
+                    .put(KeyStroke.getKeyStroke(keyCode, modifiers), actionName);
+            rootPane.getActionMap().put(actionName, new AbstractAction() {
+                @Override
+                public void actionPerformed(java.awt.event.ActionEvent event) {
+                    action.run();
+                }
+            });
         }
 
         private void addToolbarButton(JPanel toolbar, String label, Runnable action) {
@@ -3221,6 +3256,21 @@ public class compiler {
 
                 Интерактивный SQL выполняет запросы к выбранному подключению. Проверяйте запрос
                 и выбранную базу перед выполнением операций, изменяющих данные.
+                """},
+            {"Горячие клавиши", """
+                В основном окне GUI Swing доступны сочетания:
+                  Ctrl+O — выбрать Java-файл;
+                  Ctrl+Enter — выполнить введенную команду;
+                  F1 — открыть эту базу знаний;
+                  Ctrl+Shift+K — проверить выбранный файл;
+                  Ctrl+Shift+A — проанализировать выбранный файл;
+                  Ctrl+Shift+B — скомпилировать выбранный файл;
+                  Ctrl+L — очистить вывод консоли;
+                  Ctrl+, — открыть настройки;
+                  Ctrl+Shift+S — открыть менеджер сеансов.
+
+                Если файл еще не выбран, команды проверки, анализа и компиляции сначала предложат
+                выбрать Java-файл. В SQL-консоли нажмите F5 или Ctrl+Enter, чтобы выполнить запрос.
                 """},
             {"Duke AI Assistant", """
                 Duke AI Assistant можно открыть командой:
@@ -4096,12 +4146,14 @@ public class compiler {
             frame.setSize(900, 650);
             frame.setLocationRelativeTo(null);
 
-            sqlInput.addKeyListener(new java.awt.event.KeyAdapter() {
+            sqlInput.getInputMap(JComponent.WHEN_FOCUSED)
+                    .put(KeyStroke.getKeyStroke(KeyEvent.VK_F5, 0), "execute-sql");
+            sqlInput.getInputMap(JComponent.WHEN_FOCUSED)
+                    .put(KeyStroke.getKeyStroke(KeyEvent.VK_ENTER, InputEvent.CTRL_DOWN_MASK), "execute-sql");
+            sqlInput.getActionMap().put("execute-sql", new AbstractAction() {
                 @Override
-                public void keyPressed(java.awt.event.KeyEvent event) {
-                    if (event.getKeyCode() == java.awt.event.KeyEvent.VK_F5) {
-                        executeSql();
-                    }
+                public void actionPerformed(java.awt.event.ActionEvent event) {
+                    executeSql();
                 }
             });
         }
