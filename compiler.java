@@ -4789,7 +4789,10 @@ public class compiler {
             if ("MySQL / MariaDB".equals(databaseType)) {
                 return "3306";
             }
-            return "1521";
+            if ("Oracle".equals(databaseType)) {
+                return "1521";
+            }
+            return null;
         }
 
         private static String closeConnection(Connection connection, URLClassLoader loader) {
