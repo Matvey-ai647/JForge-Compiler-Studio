@@ -1631,9 +1631,9 @@ public class compiler {
         System.out.println("Параметры Duke AI: переменные DUKE_AI_MODEL и DUKE_AI_ENDPOINT.");
         System.out.println("Хотите знать больше о нашем компиляторе? Перейдите по ссылке на наш исходный код GitHub компилятора Java");
         System.out.println("----ССЫЛКА НА НАШ РЕПОЗИТОРИЙ GITHUB----");
-        System.out.println("https://github.com/Matvey-ai647/Java-Compiler-Scripts-Manager");
+        System.out.println("https://github.com/Matvey-ai647/JForge-Compiler-Studio");
         System.out.println("----ССЫЛКА НА ИСХОДНЫЙ КОД КОМПИЛЯТОРА JAVA----");
-        System.out.println("https://github.com/Matvey-ai647/Java-Compiler-Scripts-Manager/blob/main/compiler.java");
+        System.out.println("https://github.com/Matvey-ai647/JForge-Compiler-Studio/blob/main/compiler.java");
         System.out.println("Посетите наш официальный сайт JForge Compiler Studio");
         System.out.println("----НАШ ОФИЦИАЛЬНЫЙ САЙТ----");
         System.out.println("https://sites.google.com/view/javacompilerscriptsmanager/%D0%B3%D0%BB%D0%B0%D0%B2%D0%BD%D0%B0%D1%8F");
