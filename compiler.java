@@ -3298,7 +3298,7 @@ public class compiler {
                 JForge Compiler Studio написан на Java с Dockerfile для того чтобы JDK не сбивал задачи и правильно работал.
                 Разработка компилятора JForge началась 13 ноября 2026 года. Первый выпуск был версией 1.0.0 с JDK 8. Сейчас выпуск последней версии с JDK 27.
 
-                Потребуется JDK 17 или новее. Убедитесь что JDK установлен и доступен в переменной PATH. Для проверки выполните java -version.
+                Потребуется JDK 27. Убедитесь что JDK установлен и доступен в переменной PATH. Для проверки выполните java -version.
 
                 
                 """},
@@ -3313,7 +3313,7 @@ public class compiler {
                 Полный список команд:
                   java compiler help
 
-                Открыть JForge Help Center:
+                Открыть базу знаний JForge Help Center:
                   java compiler reference knowledge base
 
                 Репозиторий проекта на GitHub:
