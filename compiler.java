@@ -138,6 +138,7 @@ public class compiler {
     private static volatile Connection databaseConnection;
     private static URLClassLoader databaseDriverLoader;
     private static final Object COMMAND_OUTPUT_LOCK = new Object();
+    private static BufferedImage guiAppIcon;
 
     public static void main(String[] args) {
         if (args.length == 1 && ("cli".equalsIgnoreCase(args[0])
@@ -523,18 +524,20 @@ public class compiler {
         BufferedImage appIcon;
         try {
             splashImage = loadGuiSwingImage("gui-swing-splash.png");
-            appIcon = loadGuiSwingImage("gui-swing-icon.png");
+            appIcon = loadGuiSwingImage("icon.png");
         } catch (IOException e) {
             System.err.println("Не удалось загрузить графику GUI Swing: " + e.getMessage());
             System.err.println("Возможно повреждена библиотека Java Swing или графика неправильно настроена. Обратитесь к службе поддержки");
             GuiSwingWindow.showWindow(null);
             return;
         }
+        guiAppIcon = appIcon;
 
         Image scaledSplashImage = splashImage.getScaledInstance(640, 360, Image.SCALE_SMOOTH);
         JFrame splash = new JFrame();
         splash.setUndecorated(true);
-        JPanel background = new JPanel(new BorderLayout()) {
+        splash.setIconImage(appIcon);
+         JPanel background = new JPanel(new BorderLayout()) {
             @Override
             protected void paintComponent(Graphics graphics) {
                 super.paintComponent(graphics);
@@ -579,6 +582,12 @@ public class compiler {
         }
         throw new IOException("не найден ресурс " + resourcePath + " (ожидался файл "
                 + imagePath.toAbsolutePath() + ")");
+    }
+
+    private static void applyGuiAppIcon(JFrame frame) {
+        if (guiAppIcon != null) {
+            frame.setIconImage(guiAppIcon);
+        }
     }
 
     private static void runSqlCli() throws IOException {
@@ -1869,6 +1878,7 @@ public class compiler {
         private DukeAiChatWindow() {
             conversation.add(new AssistantMessage("system", SYSTEM_PROMPT));
             frame.setDefaultCloseOperation(JFrame.DISPOSE_ON_CLOSE);
+            applyGuiAppIcon(frame);
             frame.setMinimumSize(new java.awt.Dimension(560, 440));
             frame.setSize(760, 600);
             frame.setLocationRelativeTo(null);
@@ -3333,6 +3343,7 @@ public class compiler {
 
         private ReferenceKnowledgeBaseWindow() {
             frame.setDefaultCloseOperation(JFrame.DISPOSE_ON_CLOSE);
+            applyGuiAppIcon(frame);
             frame.setMinimumSize(new java.awt.Dimension(760, 520));
             frame.setSize(980, 680);
             frame.setLocationRelativeTo(null);
@@ -4108,6 +4119,7 @@ public class compiler {
 
         private SqlConsoleWindow() {
             frame.setDefaultCloseOperation(JFrame.DISPOSE_ON_CLOSE);
+            applyGuiAppIcon(frame);
             frame.setLayout(new BorderLayout(8, 8));
 
             sqlInput.setLineWrap(true);
