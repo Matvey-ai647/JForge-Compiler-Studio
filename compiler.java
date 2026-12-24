@@ -1905,7 +1905,7 @@ public class compiler {
             welcome.add(Box.createVerticalStrut(12));
 
             JLabel subtitle = new JLabel("<html><div style='text-align:center; width:560px;'>"
-                    + "Для начала чата, напишите любой вопрос. Помните: Duke AI Assistant может допускать ошибки, "
+                    + "Для начала чата, напишите любой вопрос. Duke AI Assistant может допускать ошибки, "
                     + "рекомендуем проверять его ответы</div></html>");
             subtitle.setAlignmentX(Component.CENTER_ALIGNMENT);
             welcome.add(subtitle);
