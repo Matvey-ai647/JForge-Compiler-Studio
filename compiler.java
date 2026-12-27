@@ -4,6 +4,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
+import java.io.Reader;
 import java.io.PrintStream;
 import java.io.StringReader;
 import java.lang.reflect.InvocationTargetException;
@@ -1869,11 +1870,13 @@ public class compiler {
         private final JLabel attachmentsLabel = new JLabel(" ");
         private final JButton attachButton = new JButton("\uD83D\uDCCE");
         private final JButton sendButton = new JButton("\u27A4");
+        private final JButton historyButton = new JButton("История чатов");
         private final List<Path> selectedFiles = new ArrayList<>();
         private final List<AssistantMessage> conversation = new ArrayList<>();
         private final Color inputTextColor = input.getForeground();
         private boolean showingPlaceholder = true;
         private boolean transcriptVisible;
+        private Long activeChatId;
 
         private DukeAiChatWindow() {
             conversation.add(new AssistantMessage("system", SYSTEM_PROMPT));
@@ -1890,7 +1893,37 @@ public class compiler {
         }
 
         private static void showWindow() {
-            new DukeAiChatWindow().frame.setVisible(true);
+            DukeAiChatWindow window = new DukeAiChatWindow();
+            window.frame.setVisible(true);
+            window.initializeChatStorage();
+        }
+
+        private void initializeChatStorage() {
+            if (databaseConnection == null) {
+                return;
+            }
+            SwingWorker<Void, Void> worker = new SwingWorker<Void, Void>() {
+                @Override
+                protected Void doInBackground() throws Exception {
+                    ensureDukeAiChatStorage();
+                    return null;
+                }
+
+                @Override
+                protected void done() {
+                    try {
+                        get();
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        JOptionPane.showMessageDialog(frame,
+                                "Подготовка хранилища чатов была прервана.",
+                                "Duke AI Assistant", JOptionPane.ERROR_MESSAGE);
+                    } catch (java.util.concurrent.ExecutionException e) {
+                        showChatStorageError("Не удалось подготовить хранилище чатов.", e.getCause());
+                    }
+                }
+            };
+            worker.execute();
         }
 
         private JPanel createWelcomePanel() {
@@ -1946,12 +1979,14 @@ public class compiler {
             attachButton.setToolTipText("Прикрепить файлы");
             attachButton.getAccessibleContext().setAccessibleName("Прикрепить файлы");
             attachButton.addActionListener(event -> chooseFiles());
+            historyButton.addActionListener(event -> showChatHistory());
             sendButton.setToolTipText("Отправить");
             sendButton.getAccessibleContext().setAccessibleName("Отправить");
             sendButton.addActionListener(event -> sendMessage());
 
             JPanel actions = new JPanel(new BorderLayout());
             actions.add(attachButton, BorderLayout.WEST);
+            actions.add(historyButton, BorderLayout.CENTER);
             actions.add(sendButton, BorderLayout.EAST);
             composer.add(actions, BorderLayout.SOUTH);
             return composer;
@@ -1979,6 +2014,7 @@ public class compiler {
             }
 
             List<Path> filesForRequest = new ArrayList<>(selectedFiles);
+            Long chatIdForRequest = activeChatId;
             StringBuilder visibleMessage = new StringBuilder(question);
             if (!filesForRequest.isEmpty()) {
                 if (visibleMessage.length() > 0) {
@@ -2004,18 +2040,60 @@ public class compiler {
                 @Override
                 protected DukeAiReply doInBackground() throws Exception {
                     String prompt = buildPrompt(question, filesForRequest);
+                    Long persistedChatId = chatIdForRequest;
+                    boolean userMessageSaved = false;
+                    String persistenceWarning = "";
+                    if (databaseConnection == null) {
+                        persistenceWarning = "Oracle не подключена; история чата не сохранена.";
+                    } else {
+                        try {
+                            persistedChatId = persistDukeAiUserMessage(
+                                    chatIdForRequest, visibleMessage.toString(), prompt);
+                            userMessageSaved = true;
+                        } catch (SQLException e) {
+                            persistenceWarning = sqlErrorMessage(e);
+                        }
+                    }
                     List<AssistantMessage> requestMessages = new ArrayList<>(priorMessages);
                     requestMessages.add(new AssistantMessage("user", prompt));
-                    return new DukeAiReply(prompt, requestDukeAi(requestMessages));
+                    String response;
+                    try {
+                        response = requestDukeAi(requestMessages);
+                    } catch (IOException e) {
+                        String error = e.getMessage() == null ? "неизвестная ошибка." : e.getMessage();
+                        return new DukeAiReply(prompt, "", persistedChatId, persistenceWarning, error);
+                    }
+                    if (userMessageSaved) {
+                        try {
+                            persistDukeAiAssistantMessage(persistedChatId, response);
+                        } catch (SQLException e) {
+                            persistenceWarning = appendWarning(persistenceWarning, sqlErrorMessage(e));
+                        }
+                    }
+                    return new DukeAiReply(prompt, response, persistedChatId, persistenceWarning, "");
                 }
 
                 @Override
                 protected void done() {
                     try {
                         DukeAiReply reply = get();
+                        activeChatId = reply.chatId;
                         conversation.add(new AssistantMessage("user", reply.prompt));
+                        if (!reply.requestError.isEmpty()) {
+                            appendTranscript("Не удалось получить ответ Duke AI Assistant: "
+                                    + reply.requestError + "\n\n");
+                            if (!reply.persistenceWarning.isEmpty()) {
+                                appendTranscript("Не удалось полностью сохранить историю чата: "
+                                        + reply.persistenceWarning + "\n\n");
+                            }
+                            return;
+                        }
                         conversation.add(new AssistantMessage("assistant", reply.response));
                         appendTranscript("Duke AI Assistant: " + reply.response + "\n\n");
+                        if (!reply.persistenceWarning.isEmpty()) {
+                            appendTranscript("Не удалось полностью сохранить историю чата: "
+                                    + reply.persistenceWarning + "\n\n");
+                        }
                         selectedFiles.clear();
                         updateAttachmentsLabel();
                     } catch (InterruptedException e) {
@@ -2030,6 +2108,93 @@ public class compiler {
                         setControlsEnabled(true);
                         restorePlaceholder();
                         input.requestFocusInWindow();
+                    }
+                }
+            };
+            worker.execute();
+        }
+
+        private void showChatHistory() {
+            if (databaseConnection == null) {
+                JOptionPane.showMessageDialog(frame, "Сначала подключите Oracle, чтобы просмотреть историю чатов.",
+                        "История чатов", JOptionPane.INFORMATION_MESSAGE);
+                return;
+            }
+            historyButton.setEnabled(false);
+            SwingWorker<List<DukeAiChatSummary>, Void> worker =
+                    new SwingWorker<List<DukeAiChatSummary>, Void>() {
+                @Override
+                protected List<DukeAiChatSummary> doInBackground() throws Exception {
+                    ensureDukeAiChatStorage();
+                    return loadDukeAiChats();
+                }
+
+                @Override
+                protected void done() {
+                    historyButton.setEnabled(true);
+                    try {
+                        List<DukeAiChatSummary> chats = get();
+                        if (chats.isEmpty()) {
+                            JOptionPane.showMessageDialog(frame, "Сохранённых диалогов пока нет.",
+                                    "История чатов", JOptionPane.INFORMATION_MESSAGE);
+                            return;
+                        }
+                        JList<DukeAiChatSummary> chatList =
+                                new JList<>(chats.toArray(new DukeAiChatSummary[0]));
+                        chatList.setSelectionMode(javax.swing.ListSelectionModel.SINGLE_SELECTION);
+                        chatList.setSelectedIndex(0);
+                        JScrollPane scrollPane = new JScrollPane(chatList);
+                        scrollPane.setPreferredSize(new java.awt.Dimension(480, 260));
+                        int choice = JOptionPane.showConfirmDialog(frame, scrollPane,
+                                "Выберите диалог для загрузки", JOptionPane.OK_CANCEL_OPTION,
+                                JOptionPane.PLAIN_MESSAGE);
+                        if (choice == JOptionPane.OK_OPTION && chatList.getSelectedValue() != null) {
+                            loadChat(chatList.getSelectedValue());
+                        }
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        JOptionPane.showMessageDialog(frame, "Загрузка истории чатов была прервана.",
+                                "История чатов", JOptionPane.ERROR_MESSAGE);
+                    } catch (java.util.concurrent.ExecutionException e) {
+                        showChatStorageError("Не удалось загрузить историю чатов.", e.getCause());
+                    }
+                }
+            };
+            worker.execute();
+        }
+
+        private void loadChat(DukeAiChatSummary selectedChat) {
+            setControlsEnabled(false);
+            SwingWorker<List<AssistantMessage>, Void> worker =
+                    new SwingWorker<List<AssistantMessage>, Void>() {
+                @Override
+                protected List<AssistantMessage> doInBackground() throws Exception {
+                    return loadDukeAiChatMessages(selectedChat.chatId);
+                }
+
+                @Override
+                protected void done() {
+                    setControlsEnabled(true);
+                    try {
+                        List<AssistantMessage> messages = get();
+                        activeChatId = selectedChat.chatId;
+                        frame.setTitle("Duke AI Assistant — " + selectedChat.title);
+                        conversation.clear();
+                        conversation.add(new AssistantMessage("system", SYSTEM_PROMPT));
+                        conversation.addAll(messages);
+                        transcript.setText("");
+                        showTranscript();
+                        for (AssistantMessage message : messages) {
+                            String speaker = "assistant".equals(message.role)
+                                    ? "Duke AI Assistant: " : "Вы: ";
+                            appendTranscript(speaker + message.content + "\n\n");
+                        }
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        JOptionPane.showMessageDialog(frame, "Загрузка диалога была прервана.",
+                                "История чатов", JOptionPane.ERROR_MESSAGE);
+                    } catch (java.util.concurrent.ExecutionException e) {
+                        showChatStorageError("Не удалось загрузить выбранный диалог.", e.getCause());
                     }
                 }
             };
@@ -2072,6 +2237,7 @@ public class compiler {
             input.setEnabled(enabled);
             attachButton.setEnabled(enabled);
             sendButton.setEnabled(enabled);
+            historyButton.setEnabled(enabled);
         }
 
         private void updateAttachmentsLabel() {
@@ -2105,10 +2271,17 @@ public class compiler {
     private static final class DukeAiReply {
         private final String prompt;
         private final String response;
+        private final Long chatId;
+        private final String persistenceWarning;
+        private final String requestError;
 
-        private DukeAiReply(String prompt, String response) {
+        private DukeAiReply(
+                String prompt, String response, Long chatId, String persistenceWarning, String requestError) {
             this.prompt = prompt;
             this.response = response;
+            this.chatId = chatId;
+            this.persistenceWarning = persistenceWarning;
+            this.requestError = requestError;
         }
     }
 
@@ -2120,6 +2293,236 @@ public class compiler {
             this.role = role;
             this.content = content;
         }
+    }
+
+    private static final class DukeAiChatSummary {
+        private final long chatId;
+        private final String title;
+        private final Timestamp updatedAt;
+
+        private DukeAiChatSummary(long chatId, String title, Timestamp updatedAt) {
+            this.chatId = chatId;
+            this.title = title;
+            this.updatedAt = updatedAt;
+        }
+
+        @Override
+        public String toString() {
+            return title + " — " + (updatedAt == null ? "" : updatedAt.toString());
+        }
+    }
+
+    private static synchronized void ensureDukeAiChatStorage() throws SQLException {
+        ensureDukeAiChatTable("DUKE_AI_CHATS",
+                "CREATE TABLE DUKE_AI_CHATS ("
+                        + "CHAT_ID NUMBER PRIMARY KEY, "
+                        + "TITLE VARCHAR2(500 CHAR), "
+                        + "CREATED_AT TIMESTAMP, "
+                        + "UPDATED_AT TIMESTAMP)");
+        ensureDukeAiChatTable("DUKE_AI_MESSAGES",
+                "CREATE TABLE DUKE_AI_MESSAGES ("
+                        + "MESSAGE_ID NUMBER PRIMARY KEY, "
+                        + "CHAT_ID NUMBER, "
+                        + "ROLE VARCHAR2(50 CHAR), "
+                        + "CONTENT CLOB, "
+                        + "CREATED_AT TIMESTAMP)");
+        ensureDukeAiChatSequence("DUKE_AI_CHAT_SEQ", "DUKE_AI_CHATS", "CHAT_ID");
+        ensureDukeAiChatSequence("DUKE_AI_MESSAGE_SEQ", "DUKE_AI_MESSAGES", "MESSAGE_ID");
+    }
+
+    private static void ensureDukeAiChatTable(String tableName, String createSql) throws SQLException {
+        try (PreparedStatement statement =
+                databaseConnection.prepareStatement("SELECT COUNT(*) FROM USER_TABLES WHERE TABLE_NAME = ?")) {
+            statement.setString(1, tableName);
+            try (ResultSet result = statement.executeQuery()) {
+                result.next();
+                if (result.getInt(1) > 0) {
+                    return;
+                }
+            }
+        }
+        try (Statement statement = databaseConnection.createStatement()) {
+            statement.executeUpdate(createSql);
+        }
+    }
+
+    private static void ensureDukeAiChatSequence(String sequenceName, String tableName, String idColumn)
+            throws SQLException {
+        try (PreparedStatement statement = databaseConnection.prepareStatement(
+                "SELECT COUNT(*) FROM USER_SEQUENCES WHERE SEQUENCE_NAME = ?")) {
+            statement.setString(1, sequenceName);
+            try (ResultSet result = statement.executeQuery()) {
+                result.next();
+                if (result.getInt(1) > 0) {
+                    return;
+                }
+            }
+        }
+        long nextValue;
+        String nextValueSql = "SELECT NVL(MAX(" + idColumn + "), 0) + 1 FROM " + tableName;
+        try (Statement statement = databaseConnection.createStatement();
+                ResultSet result = statement.executeQuery(nextValueSql)) {
+            result.next();
+            nextValue = result.getLong(1);
+        }
+        try (Statement statement = databaseConnection.createStatement()) {
+            statement.executeUpdate(
+                    "CREATE SEQUENCE " + sequenceName + " START WITH " + nextValue + " INCREMENT BY 1");
+        }
+    }
+
+    private static List<DukeAiChatSummary> loadDukeAiChats() throws SQLException {
+        List<DukeAiChatSummary> chats = new ArrayList<>();
+        String sql = "SELECT CHAT_ID, TITLE, UPDATED_AT FROM DUKE_AI_CHATS ORDER BY UPDATED_AT DESC";
+        try (Statement statement = databaseConnection.createStatement();
+                ResultSet result = statement.executeQuery(sql)) {
+            while (result.next()) {
+                chats.add(new DukeAiChatSummary(result.getLong("CHAT_ID"),
+                        result.getString("TITLE"), result.getTimestamp("UPDATED_AT")));
+            }
+        }
+        return chats;
+    }
+
+    private static List<AssistantMessage> loadDukeAiChatMessages(long chatId) throws SQLException, IOException {
+        List<AssistantMessage> messages = new ArrayList<>();
+        String sql = "SELECT ROLE, CONTENT FROM DUKE_AI_MESSAGES "
+                + "WHERE CHAT_ID = ? ORDER BY CREATED_AT, MESSAGE_ID";
+        try (PreparedStatement statement = databaseConnection.prepareStatement(sql)) {
+            statement.setLong(1, chatId);
+            try (ResultSet result = statement.executeQuery()) {
+                while (result.next()) {
+                    try (Reader content = result.getCharacterStream("CONTENT")) {
+                        messages.add(new AssistantMessage(result.getString("ROLE"), readChatContent(content)));
+                    }
+                }
+            }
+        }
+        return messages;
+    }
+
+    private static String readChatContent(Reader content) throws IOException {
+        if (content == null) {
+            return "";
+        }
+        StringBuilder value = new StringBuilder();
+        char[] buffer = new char[4096];
+        int count;
+        while ((count = content.read(buffer)) != -1) {
+            value.append(buffer, 0, count);
+        }
+        return value.toString();
+    }
+
+    private static long persistDukeAiUserMessage(Long chatId, String title, String content) throws SQLException {
+        ensureDukeAiChatStorage();
+        boolean originalAutoCommit = databaseConnection.getAutoCommit();
+        try {
+            if (originalAutoCommit) {
+                databaseConnection.setAutoCommit(false);
+            }
+            long persistedChatId = chatId == null ? nextDukeAiSequenceValue("DUKE_AI_CHAT_SEQ") : chatId;
+            if (chatId == null) {
+                Timestamp now = Timestamp.from(Instant.now());
+                try (PreparedStatement statement = databaseConnection.prepareStatement(
+                        "INSERT INTO DUKE_AI_CHATS (CHAT_ID, TITLE, CREATED_AT, UPDATED_AT) VALUES (?, ?, ?, ?)")) {
+                    statement.setLong(1, persistedChatId);
+                    statement.setString(2, truncateChatTitle(title));
+                    statement.setTimestamp(3, now);
+                    statement.setTimestamp(4, now);
+                    statement.executeUpdate();
+                }
+            }
+            insertDukeAiChatMessage(persistedChatId, "user", content);
+            updateDukeAiChatTimestamp(persistedChatId);
+            databaseConnection.commit();
+            return persistedChatId;
+        } catch (SQLException e) {
+            rollbackDukeAiTransaction(e);
+            throw e;
+        } finally {
+            if (originalAutoCommit) {
+                databaseConnection.setAutoCommit(true);
+            }
+        }
+    }
+
+    private static void persistDukeAiAssistantMessage(long chatId, String content) throws SQLException {
+        ensureDukeAiChatStorage();
+        boolean originalAutoCommit = databaseConnection.getAutoCommit();
+        try {
+            if (originalAutoCommit) {
+                databaseConnection.setAutoCommit(false);
+            }
+            insertDukeAiChatMessage(chatId, "assistant", content);
+            updateDukeAiChatTimestamp(chatId);
+            databaseConnection.commit();
+        } catch (SQLException e) {
+            rollbackDukeAiTransaction(e);
+            throw e;
+        } finally {
+            if (originalAutoCommit) {
+                databaseConnection.setAutoCommit(true);
+            }
+        }
+    }
+
+    private static long nextDukeAiSequenceValue(String sequenceName) throws SQLException {
+        try (Statement statement = databaseConnection.createStatement();
+                ResultSet result = statement.executeQuery("SELECT " + sequenceName + ".NEXTVAL FROM DUAL")) {
+            result.next();
+            return result.getLong(1);
+        }
+    }
+
+    private static void insertDukeAiChatMessage(long chatId, String role, String content) throws SQLException {
+        String sql = "INSERT INTO DUKE_AI_MESSAGES (MESSAGE_ID, CHAT_ID, ROLE, CONTENT, CREATED_AT) "
+                + "VALUES (?, ?, ?, ?, ?)";
+        try (PreparedStatement statement = databaseConnection.prepareStatement(sql)) {
+            statement.setLong(1, nextDukeAiSequenceValue("DUKE_AI_MESSAGE_SEQ"));
+            statement.setLong(2, chatId);
+            statement.setString(3, role);
+            statement.setCharacterStream(4, new StringReader(content), content.length());
+            statement.setTimestamp(5, Timestamp.from(Instant.now()));
+            statement.executeUpdate();
+        }
+    }
+
+    private static void updateDukeAiChatTimestamp(long chatId) throws SQLException {
+        try (PreparedStatement statement = databaseConnection.prepareStatement(
+                "UPDATE DUKE_AI_CHATS SET UPDATED_AT = ? WHERE CHAT_ID = ?")) {
+            statement.setTimestamp(1, Timestamp.from(Instant.now()));
+            statement.setLong(2, chatId);
+            statement.executeUpdate();
+        }
+    }
+
+    private static void rollbackDukeAiTransaction(SQLException error) {
+        try {
+            databaseConnection.rollback();
+        } catch (SQLException rollbackError) {
+            error.addSuppressed(rollbackError);
+        }
+    }
+
+    private static String truncateChatTitle(String title) {
+        int characterCount = title.codePointCount(0, title.length());
+        return characterCount > 500 ? title.substring(0, title.offsetByCodePoints(0, 500)) : title;
+    }
+
+    private static String sqlErrorMessage(SQLException error) {
+        return error.getMessage() == null ? error.toString() : error.getMessage();
+    }
+
+    private static String appendWarning(String current, String addition) {
+        return current.isEmpty() ? addition : current + " " + addition;
+    }
+
+    private static void showChatStorageError(String message, Throwable cause) {
+        String detail = cause == null ? "" : cause.getMessage();
+        JOptionPane.showMessageDialog(null,
+                message + (detail == null || detail.isEmpty() ? "" : "\n" + detail),
+                "Duke AI Assistant", JOptionPane.ERROR_MESSAGE);
     }
 
     private static List<CompilerSession> loadSessions() throws IOException {
