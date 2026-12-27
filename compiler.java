@@ -129,6 +129,8 @@ public class compiler {
     private static final Path DEBUG_RESULTS = Paths.get("compiler-debug-results.txt");
     private static final Path COMPILER_SETTINGS = Paths.get(System.getProperty("user.home"),
             ".java-compiler-scripts-manager", "compiler.properties");
+    private static final Path DATABASE_SETTINGS = Paths.get(System.getProperty("user.home"),
+            ".java-compiler-scripts-manager", "database.properties");
     private static final Path SESSION_HISTORY = Paths.get(System.getProperty("user.home"),
             ".java-compiler-scripts-manager", "sessions.tsv");
     private static final Path SESSION_DELETIONS = Paths.get(System.getProperty("user.home"),
@@ -370,6 +372,12 @@ public class compiler {
             return 0;
         }
         if ("sql".equals(command)) {
+            try {
+                DatabaseConnectionDialog.restoreSavedConnection();
+            } catch (SQLException | IOException | ReflectiveOperationException e) {
+                throw new IllegalArgumentException(
+                        "Не удалось восстановить сохраненное подключение к базе данных: " + e.getMessage(), e);
+            }
             if (databaseConnection == null) {
                 throw new IllegalArgumentException("база данных не подключена. Пожалуйста, подключите базу данных с помощью команды java compiler connection database.");
             }
@@ -3043,6 +3051,55 @@ public class compiler {
             }
             frame.setVisible(true);
             commandField.requestFocusInWindow();
+            restoreDatabaseConnection();
+        }
+
+        private void restoreDatabaseConnection() {
+            SwingWorker<DatabaseConnectionDialog.ConnectionAttempt, String> worker =
+                    new SwingWorker<DatabaseConnectionDialog.ConnectionAttempt, String>() {
+                @Override
+                protected DatabaseConnectionDialog.ConnectionAttempt doInBackground() throws Exception {
+                    DatabaseConnectionDialog.DatabaseSettings settings =
+                            DatabaseConnectionDialog.loadSavedSettings();
+                    if (settings == null) {
+                        return null;
+                    }
+                    if (!settings.withoutUser && settings.password.isEmpty()) {
+                        publish("Подключение сохранено; для восстановления введите пароль через SQL-консоль");
+                        return null;
+                    }
+                    return DatabaseConnectionDialog.connect(settings);
+                }
+
+                @Override
+                protected void process(List<String> messages) {
+                    if (!messages.isEmpty()) {
+                        statusLabel.setText(messages.get(messages.size() - 1));
+                    }
+                }
+
+                @Override
+                protected void done() {
+                    try {
+                        DatabaseConnectionDialog.ConnectionAttempt attempt = get();
+                        if (attempt == null) {
+                            return;
+                        }
+                        databaseConnection = attempt.connection;
+                        databaseDriverLoader = attempt.driverLoader;
+                        statusLabel.setText("Сохраненное подключение к базе данных восстановлено");
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        statusLabel.setText("Восстановление подключения к базе данных прервано");
+                    } catch (java.util.concurrent.ExecutionException e) {
+                        Throwable cause = e.getCause();
+                        String message = cause.getMessage() == null
+                                ? cause.getClass().getSimpleName() : cause.getMessage();
+                        statusLabel.setText("Не удалось восстановить подключение: " + message);
+                    }
+                }
+            };
+            worker.execute();
         }
 
         private void buildWindow() {
@@ -3266,17 +3323,12 @@ public class compiler {
         private void openSqlConsole() {
             if (databaseConnection == null) {
                 statusLabel.setText("База данных не подключена");
-                int answer = JOptionPane.showConfirmDialog(frame,
-                        "База данных не подключена. Открыть настройки подключения?",
-                        "SQL-консоль",
-                        JOptionPane.YES_NO_OPTION,
-                        JOptionPane.QUESTION_MESSAGE);
-                if (answer == JOptionPane.YES_OPTION) {
-                    DatabaseConnectionDialog.showDialog();
-                }
-                return;
+                DatabaseConnectionDialog.showDialog();
             }
-            SwingUtilities.invokeLater(SqlConsoleWindow::showWindow);
+            if (databaseConnection != null) {
+                statusLabel.setText("База данных подключена");
+                SwingUtilities.invokeLater(SqlConsoleWindow::showWindow);
+            }
         }
 
         private void openDukeAiChat() {
@@ -4525,6 +4577,24 @@ public class compiler {
             applyGuiAppIcon(frame);
             frame.setLayout(new BorderLayout(8, 8));
 
+            JPanel header = new JPanel();
+            header.setLayout(new BoxLayout(header, BoxLayout.Y_AXIS));
+            header.setBackground(new Color(30, 45, 68));
+            header.setBorder(BorderFactory.createEmptyBorder(16, 20, 16, 20));
+
+            JLabel title = new JLabel("Добро пожаловать в SQL-консоль Oracle SQL");
+            title.setForeground(Color.WHITE);
+            title.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 24));
+
+            JLabel subtitle = new JLabel("<html><div style='width: 820px;'>Ваша мощная SQL-консоль с поддержкой "
+                    + "Oracle SQL для анализа данных, постройки таблиц и другое</div></html>");
+            subtitle.setForeground(new Color(220, 229, 241));
+            subtitle.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 14));
+            subtitle.setBorder(BorderFactory.createEmptyBorder(8, 0, 0, 0));
+
+            header.add(title);
+            header.add(subtitle);
+
             sqlInput.setLineWrap(true);
             sqlInput.setWrapStyleWord(true);
             sqlInput.setBorder(BorderFactory.createEmptyBorder(8, 8, 8, 8));
@@ -4533,6 +4603,7 @@ public class compiler {
             sqlScroll.setPreferredSize(new java.awt.Dimension(700, 180));
 
             JPanel top = new JPanel(new BorderLayout());
+            top.add(header, BorderLayout.NORTH);
             top.add(sqlScroll, BorderLayout.CENTER);
 
             JPanel buttons = new JPanel(new FlowLayout(FlowLayout.RIGHT));
@@ -4793,7 +4864,7 @@ public class compiler {
         private final JTextField connectionName = new JTextField();
         private final JTextField username = new JTextField();
         private final JPasswordField password = new JPasswordField();
-        private final JCheckBox savePassword = new JCheckBox("Сохранить пароль");
+        private final JCheckBox savePassword = new JCheckBox("Сохранить пароль", true);
         private final JComboBox<String> databaseVersion = new JComboBox<>();
         private final JTextField host = new JTextField();
         private final JTextField port = new JTextField();
@@ -4848,7 +4919,9 @@ public class compiler {
             addField(form, "Название", connectionName);
             addField(form, "Имя пользователя", username);
             addField(form, "Пароль", password);
-            savePassword.setToolTipText("Пароль будет запомнен только до завершения текущего запуска программы.");
+            savePassword.setText("Сохранить пароль на этом компьютере (защита Windows)");
+            savePassword.setToolTipText(
+                    "Пароль будет сохранен в зашифрованном виде с помощью Windows DPAPI.");
             addField(form, "", savePassword);
             databaseVersion.setEditable(true);
             addField(form, "Версия БД", databaseVersion);
@@ -4935,7 +5008,18 @@ public class compiler {
         private void restoreRememberedValues() {
             DatabaseFormValues values = rememberedValues;
             if (values == null) {
-                return;
+                try {
+                    DatabaseSettings settings = loadSavedSettings();
+                    if (settings == null) {
+                        return;
+                    }
+                    values = new DatabaseFormValues(settings);
+                } catch (IOException e) {
+                    JOptionPane.showMessageDialog(dialog,
+                            "Не удалось восстановить сохраненные настройки подключения: " + e.getMessage(),
+                            "Ошибка чтения настроек базы данных", JOptionPane.ERROR_MESSAGE);
+                    return;
+                }
             }
             databaseType.setSelectedItem(values.databaseType);
             connectionName.setText(values.connectionName);
@@ -5005,10 +5089,16 @@ public class compiler {
                         databaseConnection = attempt.connection;
                         databaseDriverLoader = attempt.driverLoader;
                         rememberValues(settings);
+                        String persistenceWarning = "";
+                        try {
+                            saveSettings(settings);
+                        } catch (IOException e) {
+                            persistenceWarning = "\nНе удалось сохранить настройки подключения: " + e.getMessage();
+                        }
 
                         String warning = closeConnection(previousConnection, previousLoader);
                         dialog.dispose();
-                        String message = "Подключение к базе данных установлено.";
+                        String message = "Подключение к базе данных установлено." + persistenceWarning;
                         if (!warning.isEmpty()) {
                             message += "\nПредупреждение: " + warning;
                         }
@@ -5043,10 +5133,15 @@ public class compiler {
             settings.jdbcUrl = jdbcUrl.getText().trim();
             settings.withoutUser = withoutUser.isSelected();
 
-            if (settings.connectionName.isEmpty()) {
+            validateSettings(settings);
+            return settings;
+        }
+
+        private static void validateSettings(DatabaseSettings settings) {
+            if (settings.connectionName == null || settings.connectionName.isEmpty()) {
                 throw new IllegalArgumentException("Введите название подключения.");
             }
-            if (!settings.withoutUser && settings.username.isEmpty()) {
+            if (!settings.withoutUser && (settings.username == null || settings.username.isEmpty())) {
                 throw new IllegalArgumentException("Введите имя пользователя или включите режим без пользователя.");
             }
             if (!"SQLite".equals(settings.databaseType)
@@ -5074,7 +5169,154 @@ public class compiler {
                     && !settings.jdbcUrl.toLowerCase(Locale.ROOT).startsWith("jdbc:")) {
                 throw new IllegalArgumentException("Укажите полный JDBC URL, начинающийся с jdbc:.");
             }
+        }
+
+        private static DatabaseSettings loadSavedSettings() throws IOException {
+            if (!Files.isRegularFile(DATABASE_SETTINGS)) {
+                return null;
+            }
+            Properties properties = new Properties();
+            try (InputStream input = Files.newInputStream(DATABASE_SETTINGS)) {
+                properties.load(input);
+            }
+            DatabaseSettings settings = new DatabaseSettings();
+            settings.databaseType = properties.getProperty("databaseType", "");
+            settings.connectionName = properties.getProperty("connectionName", "");
+            settings.username = properties.getProperty("username", "");
+            settings.password = "";
+            settings.savePassword = Boolean.parseBoolean(properties.getProperty("savePassword", "false"));
+            if (settings.savePassword) {
+                String encryptedPassword = properties.getProperty("encryptedPassword", "");
+                if (encryptedPassword.isEmpty()) {
+                    throw new IOException("В сохраненных настройках отсутствует зашифрованный пароль.");
+                }
+                settings.password = unprotectPassword(encryptedPassword);
+            }
+            settings.databaseVersion = properties.getProperty("databaseVersion", "Не указана");
+            settings.host = properties.getProperty("host", "");
+            settings.port = properties.getProperty("port", "");
+            settings.sid = properties.getProperty("sid", "");
+            settings.globalName = properties.getProperty("globalName", "");
+            settings.alias = properties.getProperty("alias", "");
+            settings.driverPath = properties.getProperty("driverPath", "");
+            settings.jdbcUrl = properties.getProperty("jdbcUrl", "");
+            settings.withoutUser = Boolean.parseBoolean(properties.getProperty("withoutUser", "false"));
+            try {
+                validateSettings(settings);
+            } catch (IllegalArgumentException e) {
+                throw new IOException("Некорректные сохраненные настройки: " + e.getMessage(), e);
+            }
             return settings;
+        }
+
+        private static void restoreSavedConnection()
+                throws SQLException, IOException, ReflectiveOperationException {
+            if (databaseConnection != null) {
+                return;
+            }
+            DatabaseSettings settings = loadSavedSettings();
+            if (settings == null || (!settings.withoutUser && settings.password.isEmpty())) {
+                return;
+            }
+            ConnectionAttempt attempt = connect(settings);
+            databaseConnection = attempt.connection;
+            databaseDriverLoader = attempt.driverLoader;
+        }
+
+        private static void saveSettings(DatabaseSettings settings) throws IOException {
+            Properties properties = new Properties();
+            properties.setProperty("databaseType", settings.databaseType);
+            properties.setProperty("connectionName", settings.connectionName);
+            properties.setProperty("username", settings.username);
+            boolean persistPassword = settings.savePassword && !settings.password.isEmpty();
+            properties.setProperty("savePassword", Boolean.toString(persistPassword));
+            properties.setProperty("databaseVersion",
+                    settings.databaseVersion == null ? "Не указана" : settings.databaseVersion);
+            properties.setProperty("host", settings.host);
+            properties.setProperty("port", settings.port);
+            properties.setProperty("sid", settings.sid);
+            properties.setProperty("globalName", settings.globalName);
+            properties.setProperty("alias", settings.alias);
+            properties.setProperty("driverPath", settings.driverPath);
+            properties.setProperty("jdbcUrl", settings.jdbcUrl);
+            properties.setProperty("withoutUser", Boolean.toString(settings.withoutUser));
+            if (persistPassword) {
+                properties.setProperty("encryptedPassword", protectPassword(settings.password));
+            }
+            Files.createDirectories(DATABASE_SETTINGS.getParent());
+            try (OutputStream output = Files.newOutputStream(DATABASE_SETTINGS)) {
+                properties.store(output, "JForge Compiler Studio database connection");
+            }
+        }
+
+        private static String protectPassword(String password) throws IOException {
+            return runDpapiCommand(
+                    "Add-Type -AssemblyName System.Security;"
+                    + "$bytes=[Convert]::FromBase64String([Console]::In.ReadToEnd());"
+                    + "$protected=[Security.Cryptography.ProtectedData]::Protect($bytes,$null,"
+                    + "[Security.Cryptography.DataProtectionScope]::CurrentUser);"
+                    + "[Console]::Out.Write([Convert]::ToBase64String($protected));",
+                    Base64.getEncoder().encodeToString(password.getBytes(StandardCharsets.UTF_8)));
+        }
+
+        private static String unprotectPassword(String encryptedPassword) throws IOException {
+            String plainText = runDpapiCommand(
+                    "Add-Type -AssemblyName System.Security;"
+                    + "$bytes=[Convert]::FromBase64String([Console]::In.ReadToEnd());"
+                    + "$plain=[Security.Cryptography.ProtectedData]::Unprotect($bytes,$null,"
+                    + "[Security.Cryptography.DataProtectionScope]::CurrentUser);"
+                    + "[Console]::Out.Write([Convert]::ToBase64String($plain));",
+                    encryptedPassword);
+            try {
+                return new String(Base64.getDecoder().decode(plainText), StandardCharsets.UTF_8);
+            } catch (IllegalArgumentException e) {
+                throw new IOException("Не удалось расшифровать сохраненный пароль базы данных.", e);
+            }
+        }
+
+        private static String runDpapiCommand(String script, String input) throws IOException {
+            if (!System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win")) {
+                throw new IOException("Защищенное сохранение пароля доступно только в Windows.");
+            }
+            String encodedScript = Base64.getEncoder().encodeToString(
+                    script.getBytes(StandardCharsets.UTF_16LE));
+            Process process;
+            try {
+                process = new ProcessBuilder("powershell.exe", "-NoProfile", "-NonInteractive",
+                        "-EncodedCommand", encodedScript).start();
+            } catch (IOException e) {
+                throw new IOException("Не удалось запустить Windows PowerShell для защиты пароля.", e);
+            }
+            try (OutputStream output = process.getOutputStream()) {
+                output.write(input.getBytes(StandardCharsets.UTF_8));
+            }
+            try {
+                if (!process.waitFor(30, TimeUnit.SECONDS)) {
+                    process.destroyForcibly();
+                    throw new IOException("Превышено время защиты пароля средствами Windows.");
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                process.destroyForcibly();
+                throw new IOException("Защита пароля была прервана.", e);
+            }
+            String output = new String(readAll(process.getInputStream()), StandardCharsets.UTF_8).trim();
+            String error = new String(readAll(process.getErrorStream()), StandardCharsets.UTF_8).trim();
+            if (process.exitValue() != 0 || output.isEmpty()) {
+                throw new IOException("Windows не смогла защитить сохраненный пароль."
+                        + (error.isEmpty() ? "" : " " + error));
+            }
+            return output;
+        }
+
+        private static byte[] readAll(InputStream input) throws IOException {
+            ByteArrayOutputStream output = new ByteArrayOutputStream();
+            byte[] buffer = new byte[1024];
+            int count;
+            while ((count = input.read(buffer)) != -1) {
+                output.write(buffer, 0, count);
+            }
+            return output.toByteArray();
         }
 
         private static ConnectionAttempt connect(DatabaseSettings settings)
@@ -5268,7 +5510,7 @@ public class compiler {
         private void confirmCancel() {
             Object[] options = {"Да", "Нет"};
             int answer = JOptionPane.showOptionDialog(dialog,
-                    "Вы точно хотите отменить? Введеные ваши данные подключения к базе данных сбросятся и придется все заново заполнять.",
+                    "Закрыть окно подключения без изменений? Уже сохраненные настройки останутся.",
                     "Подтверждение отмены", JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE,
                     null, options, options[1]);
             if (answer == 0) {
