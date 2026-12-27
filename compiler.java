@@ -2809,6 +2809,7 @@ public class compiler {
             try (ResultSet result = statement.executeQuery()) {
                 result.next();
                 if (result.getInt(1) > 0) {
+                    ensureSessionVectorColumns();
                     return;
                 }
             }
@@ -2819,9 +2820,36 @@ public class compiler {
                 + "USED_AT TIMESTAMP NOT NULL, "
                 + "COMMANDS CLOB NOT NULL, "
                 + "IS_ACTIVE CHAR(1) DEFAULT 'N' NOT NULL "
-                + "CHECK (IS_ACTIVE IN ('Y', 'N')))";
+                + "CHECK (IS_ACTIVE IN ('Y', 'N')), "
+                + "SEARCH_TEXT CLOB, "
+                + "SEARCH_VECTOR VECTOR)";
         try (Statement statement = databaseConnection.createStatement()) {
             statement.executeUpdate(createSql);
+        }
+    }
+
+    private static void ensureSessionVectorColumns() throws SQLException {
+        if (!sessionTableColumnExists("SEARCH_TEXT")) {
+            try (Statement statement = databaseConnection.createStatement()) {
+                statement.executeUpdate("ALTER TABLE JFORGE_COMPILER_SESSIONS ADD (SEARCH_TEXT CLOB)");
+            }
+        }
+        if (!sessionTableColumnExists("SEARCH_VECTOR")) {
+            try (Statement statement = databaseConnection.createStatement()) {
+                statement.executeUpdate("ALTER TABLE JFORGE_COMPILER_SESSIONS ADD (SEARCH_VECTOR VECTOR)");
+            }
+        }
+    }
+
+    private static boolean sessionTableColumnExists(String columnName) throws SQLException {
+        String sql = "SELECT COUNT(*) FROM USER_TAB_COLUMNS "
+                + "WHERE TABLE_NAME = 'JFORGE_COMPILER_SESSIONS' AND COLUMN_NAME = ?";
+        try (PreparedStatement statement = databaseConnection.prepareStatement(sql)) {
+            statement.setString(1, columnName);
+            try (ResultSet result = statement.executeQuery()) {
+                result.next();
+                return result.getInt(1) > 0;
+            }
         }
     }
 
@@ -2870,6 +2898,142 @@ public class compiler {
             storedCommands.append(encodeSessionField(command));
         }
         return storedCommands.toString();
+    }
+
+    private static void indexSessionVectors() throws SQLException, IOException {
+        String selectSql = "SELECT SESSION_NUMBER, TITLE, COMMANDS "
+                + "FROM JFORGE_COMPILER_SESSIONS "
+                + "WHERE SEARCH_VECTOR IS NULL";
+        List<Integer> numbers = new ArrayList<>();
+        List<String> texts = new ArrayList<>();
+        try (Statement statement = databaseConnection.createStatement();
+                ResultSet result = statement.executeQuery(selectSql)) {
+            while (result.next()) {
+                numbers.add(result.getInt("SESSION_NUMBER"));
+                String commands = clobToString(result.getClob("COMMANDS"));
+                texts.add(result.getString("TITLE") + "\n" + commands.replace("|", "\n"));
+            }
+        }
+
+        if (numbers.isEmpty()) {
+            return;
+        }
+        String updateSql = "UPDATE JFORGE_COMPILER_SESSIONS "
+                + "SET SEARCH_TEXT = ?, SEARCH_VECTOR = TO_VECTOR(?) WHERE SESSION_NUMBER = ?";
+        try (PreparedStatement statement = databaseConnection.prepareStatement(updateSql)) {
+            for (int i = 0; i < numbers.size(); i++) {
+                List<Double> vector = requestOllamaEmbedding(texts.get(i));
+                String vectorJson = embeddingJson(vector);
+                statement.setCharacterStream(1, new StringReader(texts.get(i)), texts.get(i).length());
+                statement.setString(2, vectorJson);
+                statement.setInt(3, numbers.get(i));
+                statement.executeUpdate();
+            }
+        }
+        if (!databaseConnection.getAutoCommit()) {
+            databaseConnection.commit();
+        }
+    }
+
+    private static List<Double> requestOllamaEmbedding(String text) throws IOException {
+        String model = System.getenv().getOrDefault("DUKE_EMBED_MODEL", "nomic-embed-text");
+        String chatEndpoint = System.getenv().getOrDefault(
+                "DUKE_AI_ENDPOINT", "http://localhost:11434/api/chat");
+        URI endpoint;
+        try {
+            URI chatUri = URI.create(chatEndpoint);
+            endpoint = chatUri.resolve("/api/embed");
+        } catch (IllegalArgumentException e) {
+            throw new IOException("Некорректный адрес DUKE_AI_ENDPOINT: " + chatEndpoint, e);
+        }
+
+        String payload = "{\"model\":" + jsonString(model)
+                + ",\"input\":" + jsonString(text) + "}";
+        HttpClient client = HttpClient.newBuilder()
+                .connectTimeout(Duration.ofSeconds(5))
+                .build();
+        HttpResponse<String> response;
+        try {
+            HttpRequest request = HttpRequest.newBuilder(endpoint)
+                    .timeout(Duration.ofMinutes(2))
+                    .header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString(payload, StandardCharsets.UTF_8))
+                    .build();
+            response = client.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IOException("Получение вектора Ollama было прервано.", e);
+        } catch (IllegalArgumentException e) {
+            throw new IOException("Некорректный адрес Ollama для векторизации: " + endpoint, e);
+        }
+        if (response.statusCode() < 200 || response.statusCode() >= 300) {
+            throw new IOException("Ollama вернула HTTP " + response.statusCode()
+                    + " при получении вектора.");
+        }
+        List<Double> vector = jsonEmbeddingArray(response.body());
+        if (vector.isEmpty()) {
+            throw new IOException("Ollama не вернула вектор эмбеддинга.");
+        }
+        return vector;
+    }
+
+    private static List<Double> jsonEmbeddingArray(String json) throws IOException {
+        String[] keys = {"\"embedding\"", "\"embeddings\""};
+        for (String key : keys) {
+            int keyIndex = json.indexOf(key);
+            if (keyIndex < 0) {
+                continue;
+            }
+            int arrayStart = json.indexOf('[', keyIndex + key.length());
+            if (arrayStart < 0) {
+                continue;
+            }
+            if (json.charAt(arrayStart + 1) == '[') {
+                arrayStart++;
+            }
+            int arrayEnd = json.indexOf(']', arrayStart);
+            if (arrayEnd < 0) {
+                continue;
+            }
+            String[] parts = json.substring(arrayStart + 1, arrayEnd).split(",");
+            List<Double> vector = new ArrayList<>();
+            try {
+                for (String part : parts) {
+                    String number = part.trim();
+                    if (!number.isEmpty()) {
+                        vector.add(Double.parseDouble(number));
+                    }
+                }
+            } catch (NumberFormatException e) {
+                throw new IOException("Ollama вернула некорректные координаты вектора.", e);
+            }
+            if (!vector.isEmpty()) {
+                return vector;
+            }
+        }
+        throw new IOException("Ollama вернула ответ без поля embedding.");
+    }
+
+    private static String embeddingJson(List<Double> vector) {
+        StringBuilder result = new StringBuilder("[");
+        for (int i = 0; i < vector.size(); i++) {
+            if (i > 0) {
+                result.append(',');
+            }
+            result.append(vector.get(i));
+        }
+        return result.append(']').toString();
+    }
+
+    private static String clobToString(java.sql.Clob clob) throws SQLException {
+        if (clob == null) {
+            return "";
+        }
+        try {
+            return clob.getSubString(1, (int) clob.length());
+        } finally {
+            clob.free();
+        }
     }
 
     private static void upsertDatabaseSession(CompilerSession session) throws SQLException {
@@ -3917,6 +4081,7 @@ public class compiler {
         private final JButton deleteButton = new JButton("Удалить");
         private final JButton saveButton = new JButton("Сохранить изменения");
         private final JButton oracleButton = new JButton("Подключить Oracle");
+        private final JTextField vectorSearchField = new JTextField(24);
         private final List<Integer> deletedSessionNumbers = new ArrayList<>();
         private final List<JButton> managementButtons = new ArrayList<>();
         private boolean dirty;
@@ -3994,6 +4159,9 @@ public class compiler {
             addManagementButton(sessionToolbar, renameButton, this::renameSelectedSession);
             addManagementButton(sessionToolbar, deleteButton, this::deleteSelectedSession);
             addManagementButton(sessionToolbar, "Обновить список", this::refreshSessions);
+            vectorSearchField.putClientProperty("JTextField.placeholderText", "Запрос или текст кода");
+            sessionToolbar.add(vectorSearchField);
+            addManagementButton(sessionToolbar, "Вектор с помощью ИИ", this::runVectorSearch);
             oracleButton.setText(databaseConnection == null ? "Подключить Oracle" : "Oracle успешно подключена");
             oracleButton.setEnabled(databaseConnection == null);
             addManagementButton(sessionToolbar, oracleButton, this::connectOracle);
@@ -4228,6 +4396,88 @@ public class compiler {
                 }
             }
             loadSessionsAsync();
+        }
+
+        private void runVectorSearch() {
+            String query = vectorSearchField.getText().trim();
+            if (query.isEmpty()) {
+                JOptionPane.showMessageDialog(dialog,
+                        "Введите запрос или текст фрагмента кода.",
+                        "Векторный поиск", JOptionPane.INFORMATION_MESSAGE);
+                vectorSearchField.requestFocusInWindow();
+                return;
+            }
+            if (databaseConnection == null) {
+                JOptionPane.showMessageDialog(dialog,
+                        "Сначала подключите Oracle 26ai для поиска по сеансам.",
+                        "Векторный поиск", JOptionPane.WARNING_MESSAGE);
+                return;
+            }
+
+            setBusy(true, "Индексирование и векторный поиск...");
+            Thread.startVirtualThread(() -> {
+                try {
+                    ensureSessionTable();
+                    indexSessionVectors();
+                    List<Double> queryVector = requestOllamaEmbedding(query);
+                    String vectorJson = embeddingJson(queryVector);
+                    String sql = """
+                            SELECT SESSION_NUMBER, TITLE, USED_AT, COMMANDS,
+                                   VECTOR_DISTANCE(SEARCH_VECTOR, TO_VECTOR(?), COSINE) AS DISTANCE
+                            FROM JFORGE_COMPILER_SESSIONS
+                            WHERE SEARCH_VECTOR IS NOT NULL
+                            ORDER BY DISTANCE
+                            FETCH FIRST 10 ROWS ONLY
+                            """;
+                    List<String> results = new ArrayList<>();
+                    try (PreparedStatement statement = databaseConnection.prepareStatement(sql)) {
+                        statement.setString(1, vectorJson);
+                        try (ResultSet result = statement.executeQuery()) {
+                            int position = 1;
+                            while (result.next()) {
+                                String title = result.getString("TITLE");
+                                int number = result.getInt("SESSION_NUMBER");
+                                Timestamp usedAt = result.getTimestamp("USED_AT");
+                                String commands = clobToString(result.getClob("COMMANDS"));
+                                double distance = result.getDouble("DISTANCE");
+                                results.add("%d. №%d — %s\n   Дата: %s\n   Расстояние: %.4f\n   Команды: %s"
+                                        .formatted(position++, number, title,
+                                                usedAt == null ? "-" : usedAt.toLocalDateTime(),
+                                                distance,
+                                                commands.isBlank() ? "нет" : commands.replace("|", " → ")));
+                            }
+                        }
+                    }
+                    SwingUtilities.invokeLater(() -> {
+                        String text = results.isEmpty()
+                                ? "Похожие сеансы не найдены."
+                                : String.join("\n\n", results);
+                        JTextArea output = new JTextArea(text);
+                        output.setEditable(false);
+                        output.setLineWrap(true);
+                        output.setWrapStyleWord(true);
+                        output.setFont(new Font(Font.MONOSPACED, Font.PLAIN, 13));
+                        output.setBorder(BorderFactory.createEmptyBorder(12, 12, 12, 12));
+                        output.setCaretPosition(0);
+                        JScrollPane scrollPane = new JScrollPane(output);
+                        scrollPane.setPreferredSize(new java.awt.Dimension(720, 420));
+                        JOptionPane.showMessageDialog(dialog, scrollPane,
+                                "Результаты векторного поиска", JOptionPane.INFORMATION_MESSAGE);
+                        statusLabel.setText("Векторный поиск завершён.");
+                        setBusy(false, statusLabel.getText());
+                    });
+                } catch (Throwable error) {
+                    Throwable cause = error.getCause() == null ? error : error.getCause();
+                    SwingUtilities.invokeLater(() -> {
+                        statusLabel.setText("Не удалось выполнить векторный поиск.");
+                        JOptionPane.showMessageDialog(dialog,
+                                cause == null ? "Неизвестная ошибка."
+                                        : "Не удалось выполнить векторный поиск:\n" + cause.getMessage(),
+                                "Векторный поиск", JOptionPane.ERROR_MESSAGE);
+                        setBusy(false, statusLabel.getText());
+                    });
+                }
+            });
         }
 
         private void connectOracle() {
