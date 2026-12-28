@@ -180,7 +180,7 @@ Java зарегистрирован корпорацией Oracle
 
 Мы наш проект развертывали с помощью Azure Functions на GitHub Actions
 
-## Компания Shainn Systems изменила компилятор Java Compiler Scripts Manager на название JForge Compiler Studio
+## Инди-студия Shainn Systems изменила компилятор Java Compiler Scripts Manager на название JForge Compiler Studio
 
 Название Java Compiler Scripts Manager получила новое название JForge Compiler Studio
 
