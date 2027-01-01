@@ -46,6 +46,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.net.URLEncoder;
 
 import javax.swing.AbstractAction;
 import javax.swing.BorderFactory;
@@ -79,6 +80,7 @@ import java.awt.BorderLayout;
 import java.awt.CardLayout;
 import java.awt.Color;
 import java.awt.Component;
+import java.awt.Desktop;
 import java.awt.Font;
 import java.awt.FlowLayout;
 import java.awt.Frame;
@@ -131,6 +133,8 @@ public class compiler {
             ".java-compiler-scripts-manager", "compiler.properties");
     private static final Path DATABASE_SETTINGS = Paths.get(System.getProperty("user.home"),
             ".java-compiler-scripts-manager", "database.properties");
+    private static final Path SUPPORT_SETTINGS = Paths.get(System.getProperty("user.home"),
+            ".java-compiler-scripts-manager", "support.properties");
     private static final Path SESSION_HISTORY = Paths.get(System.getProperty("user.home"),
             ".java-compiler-scripts-manager", "sessions.tsv");
     private static final Path SESSION_DELETIONS = Paths.get(System.getProperty("user.home"),
@@ -324,6 +328,24 @@ public class compiler {
                 throw new IllegalArgumentException("GUI Swing недоступен в безоконной среде.");
             }
             SwingUtilities.invokeLater(compiler::showGuiSwingWithSplash);
+            return 0;
+        }
+        if ("support".equals(command)) {
+            if (args.length != 2 || !"center".equalsIgnoreCase(args[1])) {
+                throw new IllegalArgumentException("использование: java compiler support center");
+            }
+            if (GraphicsEnvironment.isHeadless()) {
+                throw new IllegalArgumentException("Служба поддержки недоступна в безоконной среде.");
+            }
+            try {
+                SwingUtilities.invokeAndWait(() -> SupportCenterDialog.showDialog(null));
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IllegalArgumentException("Открытие окна службы поддержки было прервано.", e);
+            } catch (InvocationTargetException e) {
+                throw new IllegalArgumentException("Не удалось открыть окно службы поддержки: "
+                        + e.getCause().getMessage(), e.getCause());
+            }
             return 0;
         }
         if ("settings".equals(command)) {
@@ -1613,6 +1635,7 @@ public class compiler {
         System.out.println("  java compiler cli                     CLI-режим без графического интерфейса");
         System.out.println("  java compiler --cli                   CLI-режим без графического интерфейса");
         System.out.println("  java compiler gui swing               открыть GUI Swing");
+        System.out.println("  java compiler support center          открыть службу поддержки");
         System.out.println("  java compiler reference knowledge base  открыть базу знаний JForge Help Center");
         System.out.println("  java compiler ai                      открыть чат Duke AI Assistant");
         System.out.println("  java compiler settings                открыть настройки компилятора");
@@ -3314,6 +3337,7 @@ public class compiler {
             addToolbarButton(toolbar, "SQL-консоль", this::openSqlConsole);
             addToolbarButton(toolbar, "Duke AI Assistant", this::openDukeAiChat);
             addToolbarButton(toolbar, "Сеансы использования", this::showSessionManager);
+            addToolbarButton(toolbar, "Служба поддержки", this::openSupportCenter);
             addToolbarButton(toolbar, "Очистить", () -> console.setText(""));
             addToolbarButton(toolbar, "Выйти из GUI Swing", this::requestExit);
 
@@ -3407,6 +3431,10 @@ public class compiler {
             JButton button = new JButton(label);
             button.addActionListener(event -> action.run());
             toolbar.add(button);
+        }
+
+        private void openSupportCenter() {
+            SupportCenterDialog.showDialog(frame);
         }
 
         private void ensureSelectedSourceFile() {
@@ -5006,6 +5034,460 @@ public class compiler {
         private String[] columnNames = new String[0];
         private final java.util.ArrayList<Object[]> rows = new java.util.ArrayList<>();
         private String status = "";
+    }
+
+    private static final class SupportCenterDialog {
+        private static final String[] REQUEST_TYPES = {
+            "Благодарность",
+            "Проблема",
+            "Предложить идею",
+            "Вопрос"
+        };
+
+        private static final String[] MAIL_CLIENTS = {
+            "Microsoft Outlook",
+            "Microsoft Outlook (новый)",
+            "Mail",
+            "Google Gmail",
+            "Yahoo!",
+            "Яндекс Почта",
+            "Браузер",
+            "Другое"
+        };
+
+        private final JDialog dialog;
+        private final JTextField nameField = new JTextField();
+        private final JTextField emailField = new JTextField();
+        private final JComboBox<String> typeField = new JComboBox<>(REQUEST_TYPES);
+        private final JTextField subjectField = new JTextField();
+        private final JTextArea descriptionField = new JTextArea(5, 30);
+
+        private SupportCenterDialog(JFrame owner) {
+            dialog = new JDialog(owner, "Служба поддержки", true);
+            dialog.setDefaultCloseOperation(JDialog.DISPOSE_ON_CLOSE);
+            dialog.setLayout(new BorderLayout());
+            dialog.setMinimumSize(new java.awt.Dimension(760, 720));
+            dialog.setSize(820, 760);
+            dialog.setLocationRelativeTo(owner);
+
+            dialog.add(createBanner(), BorderLayout.NORTH);
+            dialog.add(new JScrollPane(createContent()), BorderLayout.CENTER);
+            dialog.add(createButtons(), BorderLayout.SOUTH);
+        }
+
+        private static void showDialog(JFrame owner) {
+            new SupportCenterDialog(owner).dialog.setVisible(true);
+        }
+
+        private JPanel createBanner() {
+            JPanel banner = new JPanel(new BorderLayout()) {
+                @Override
+                protected void paintComponent(Graphics graphics) {
+                    super.paintComponent(graphics);
+                    try {
+                        BufferedImage image = loadGuiSwingImage("форма-службы-поддержки.png");
+                        graphics.drawImage(image, 0, 0, getWidth(), getHeight(), this);
+                    } catch (IOException ignored) {
+                    }
+                }
+            };
+            banner.setPreferredSize(new java.awt.Dimension(820, 246));
+            return banner;
+        }
+
+        private JPanel createContent() {
+            JPanel content = new JPanel();
+            content.setLayout(new BoxLayout(content, BoxLayout.Y_AXIS));
+            content.setBorder(BorderFactory.createEmptyBorder(18, 24, 18, 24));
+            content.setBackground(Color.WHITE);
+
+            JLabel title = new JLabel(
+                    "<html><div style='width: 700px;'>Добро пожаловать в службу поддержки "
+                            + "Shainn Systems Support Center</div></html>");
+            title.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 20));
+            title.setAlignmentX(Component.LEFT_ALIGNMENT);
+            content.add(title);
+            content.add(Box.createVerticalStrut(8));
+
+            JLabel subtitle = new JLabel(
+                    "<html><div style='width: 700px;'>Мы готовы вам помочь! Пожалуйста, заполните форму "
+                            + "чтобы связаться с нами. Или вы сможете заполнить форму обратной связи с центром "
+                            + "разработки, по ссылке на вверху баннера. Ваш запрос после отправки будет передан "
+                            + "в базу данных.</div></html>");
+            subtitle.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 13));
+            subtitle.setAlignmentX(Component.LEFT_ALIGNMENT);
+            content.add(subtitle);
+            content.add(Box.createVerticalStrut(16));
+
+            JPanel form = new JPanel(new GridLayout(0, 2, 10, 10));
+            form.setOpaque(false);
+            form.setAlignmentX(Component.LEFT_ALIGNMENT);
+            form.setMaximumSize(new java.awt.Dimension(Integer.MAX_VALUE, 170));
+            form.add(new JLabel("Имя"));
+            form.add(nameField);
+            form.add(new JLabel("E-mail"));
+            form.add(emailField);
+            form.add(new JLabel("Тип"));
+            form.add(typeField);
+            form.add(new JLabel("Тема"));
+            form.add(subjectField);
+            content.add(form);
+            content.add(Box.createVerticalStrut(12));
+
+            JLabel descriptionLabel = new JLabel("Описание");
+            descriptionLabel.setAlignmentX(Component.LEFT_ALIGNMENT);
+            content.add(descriptionLabel);
+            content.add(Box.createVerticalStrut(5));
+
+            descriptionField.setLineWrap(true);
+            descriptionField.setWrapStyleWord(true);
+            descriptionField.setBorder(BorderFactory.createCompoundBorder(
+                    BorderFactory.createLineBorder(new Color(180, 180, 180)),
+                    BorderFactory.createEmptyBorder(8, 8, 8, 8)));
+            JScrollPane descriptionScroll = new JScrollPane(descriptionField);
+            descriptionScroll.setAlignmentX(Component.LEFT_ALIGNMENT);
+            descriptionScroll.setMaximumSize(new java.awt.Dimension(Integer.MAX_VALUE, 150));
+            content.add(descriptionScroll);
+            return content;
+        }
+
+        private JPanel createButtons() {
+            JPanel buttons = new JPanel(new BorderLayout());
+            buttons.setBorder(BorderFactory.createEmptyBorder(8, 16, 12, 16));
+
+            JButton settings = new JButton("Настройки почтового клиента");
+            settings.addActionListener(event -> MailClientSettingsDialog.showDialog(dialog));
+
+            JPanel left = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 0));
+            left.add(settings);
+
+            JPanel right = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 0));
+            JButton send = new JButton("Отправить");
+            send.addActionListener(event -> submitRequest());
+            JButton cancel = new JButton("Отмена");
+            cancel.addActionListener(event -> dialog.dispose());
+            right.add(send);
+            right.add(cancel);
+
+            buttons.add(left, BorderLayout.WEST);
+            buttons.add(right, BorderLayout.EAST);
+            return buttons;
+        }
+
+        private void submitRequest() {
+            String name = nameField.getText().trim();
+            String email = emailField.getText().trim();
+            String subject = subjectField.getText().trim();
+            String description = descriptionField.getText().trim();
+            String type = String.valueOf(typeField.getSelectedItem());
+
+            if (name.isEmpty() || email.isEmpty() || subject.isEmpty() || description.isEmpty()) {
+                JOptionPane.showMessageDialog(dialog,
+                        "Заполните поля «Имя», «E-mail», «Тема» и «Описание».",
+                        "Не заполнена форма", JOptionPane.WARNING_MESSAGE);
+                return;
+            }
+            if (!email.matches("^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$")) {
+                JOptionPane.showMessageDialog(dialog,
+                        "Введите корректный адрес электронной почты.",
+                        "Некорректный E-mail", JOptionPane.WARNING_MESSAGE);
+                return;
+            }
+            if (databaseConnection == null) {
+                JOptionPane.showMessageDialog(dialog,
+                        "Не удалось отправить ваш запрос. Для отправки запроса сначала подключите базу данных через SQL-консоль.",
+                        "База данных не подключена", JOptionPane.WARNING_MESSAGE);
+                return;
+            }
+
+            try {
+                saveSupportRequest(name, email, type, subject, description);
+                try {
+                    openSupportEmail(name, email, type, subject, description);
+                } catch (IOException emailError) {
+                    JOptionPane.showMessageDialog(dialog,
+                            "Запрос сохранён в базе данных, но почтовый клиент не смог открыть письмо:\n"
+                                    + emailError.getMessage(),
+                            "Почтовый клиент", JOptionPane.WARNING_MESSAGE);
+                }
+                dialog.dispose();
+                JOptionPane.showMessageDialog(dialog.getOwner(),
+                        "<html><b>Спасибо что вы связались со службой поддержки!</b><br><br>"
+                                + "Ваш запрос успешно отправлен и передан в базу данных. Мы уже получили "
+                                + "запрос и рассматриваем его. Мы свяжемся с вами в удобное время. "
+                                + "Желаем вам хорошего дня!</html>",
+                        "Успешное отправление запроса", JOptionPane.INFORMATION_MESSAGE);
+            } catch (SQLException e) {
+                JOptionPane.showMessageDialog(dialog,
+                        "Не удалось сохранить запрос: " + e.getMessage(),
+                        "Ошибка отправки", JOptionPane.ERROR_MESSAGE);
+            }
+        }
+
+        private static synchronized void saveSupportRequest(
+                String name, String email, String type, String subject, String description)
+                throws SQLException {
+            try (PreparedStatement statement = databaseConnection.prepareStatement(
+                    "SELECT COUNT(*) FROM USER_TABLES WHERE TABLE_NAME = 'JFORGE_SUPPORT_REQUESTS'")) {
+                try (ResultSet result = statement.executeQuery()) {
+                    result.next();
+                    if (result.getInt(1) == 0) {
+                        try (Statement create = databaseConnection.createStatement()) {
+                            create.executeUpdate("CREATE TABLE JFORGE_SUPPORT_REQUESTS ("
+                                    + "REQUEST_ID NUMBER PRIMARY KEY, "
+                                    + "REQUEST_NAME VARCHAR2(200 CHAR) NOT NULL, "
+                                    + "EMAIL VARCHAR2(320 CHAR) NOT NULL, "
+                                    + "REQUEST_TYPE VARCHAR2(100 CHAR) NOT NULL, "
+                                    + "SUBJECT VARCHAR2(500 CHAR) NOT NULL, "
+                                    + "DESCRIPTION CLOB NOT NULL, "
+                                    + "CREATED_AT TIMESTAMP DEFAULT SYSTIMESTAMP NOT NULL)");
+                        }
+                        try (Statement sequence = databaseConnection.createStatement()) {
+                            sequence.executeUpdate(
+                                    "CREATE SEQUENCE JFORGE_SUPPORT_REQUEST_SEQ START WITH 1 INCREMENT BY 1");
+                        }
+                    }
+                }
+            }
+
+            try (PreparedStatement statement = databaseConnection.prepareStatement(
+                    "INSERT INTO JFORGE_SUPPORT_REQUESTS "
+                            + "(REQUEST_ID, REQUEST_NAME, EMAIL, REQUEST_TYPE, SUBJECT, DESCRIPTION) "
+                            + "VALUES (JFORGE_SUPPORT_REQUEST_SEQ.NEXTVAL, ?, ?, ?, ?, ?)")) {
+                statement.setString(1, name);
+                statement.setString(2, email);
+                statement.setString(3, type);
+                statement.setString(4, subject);
+                statement.setString(5, description);
+                statement.executeUpdate();
+            }
+            if (!databaseConnection.getAutoCommit()) {
+                databaseConnection.commit();
+            }
+        }
+
+        private static void openSupportEmail(
+                String name, String email, String type, String subject, String description)
+                throws IOException {
+            String body = "Имя: " + name + "\n"
+                    + "E-mail: " + email + "\n"
+                    + "Тип: " + type + "\n"
+                    + "Тема: " + subject + "\n\n"
+                    + "Описание:\n" + description;
+            String selectedClient = MailClientSettings.load().mailClient;
+
+            if ("Google Gmail".equals(selectedClient)) {
+                openWebCompose("https://mail.google.com/mail/?view=cm&fs=1"
+                        + "&to=" + URLEncoder.encode("belohonov3001@gmail.com", StandardCharsets.UTF_8)
+                        + "&su=" + URLEncoder.encode(subject, StandardCharsets.UTF_8)
+                        + "&body=" + URLEncoder.encode(body, StandardCharsets.UTF_8));
+                return;
+            }
+            if ("Yahoo!".equals(selectedClient)) {
+                openWebCompose("https://compose.mail.yahoo.com/"
+                        + "?to=" + URLEncoder.encode("belohonov3001@gmail.com", StandardCharsets.UTF_8)
+                        + "&subject=" + URLEncoder.encode(subject, StandardCharsets.UTF_8)
+                        + "&body=" + URLEncoder.encode(body, StandardCharsets.UTF_8));
+                return;
+            }
+            if ("Яндекс Почта".equals(selectedClient)) {
+                openWebCompose("https://mail.yandex.ru/compose?"
+                        + "to=" + URLEncoder.encode("belohonov3001@gmail.com", StandardCharsets.UTF_8)
+                        + "&subject=" + URLEncoder.encode(subject, StandardCharsets.UTF_8)
+                        + "&body=" + URLEncoder.encode(body, StandardCharsets.UTF_8));
+                return;
+            }
+            if ("Браузер".equals(selectedClient)) {
+                openWebCompose("https://outlook.office.com/mail/deeplink/compose"
+                        + "?to=" + URLEncoder.encode("belohonov3001@gmail.com", StandardCharsets.UTF_8)
+                        + "&subject=" + URLEncoder.encode(subject, StandardCharsets.UTF_8)
+                        + "&body=" + URLEncoder.encode(body, StandardCharsets.UTF_8));
+                return;
+            }
+            if (!Desktop.isDesktopSupported()
+                    || !Desktop.getDesktop().isSupported(Desktop.Action.MAIL)) {
+                openWebCompose("https://mail.google.com/mail/?view=cm&fs=1"
+                        + "&to=" + URLEncoder.encode("belohonov3001@gmail.com", StandardCharsets.UTF_8)
+                        + "&su=" + URLEncoder.encode(subject, StandardCharsets.UTF_8)
+                        + "&body=" + URLEncoder.encode(body, StandardCharsets.UTF_8));
+                return;
+            }
+            String mailUrl = "mailto:belohonov3001@gmail.com"
+                    + "?subject=" + URLEncoder.encode(subject, StandardCharsets.UTF_8)
+                    + "&body=" + URLEncoder.encode(body, StandardCharsets.UTF_8);
+            Desktop.getDesktop().mail(URI.create(mailUrl));
+        }
+
+        private static void openWebCompose(String url) throws IOException {
+            if (Desktop.isDesktopSupported()
+                    && Desktop.getDesktop().isSupported(Desktop.Action.BROWSE)) {
+                Desktop.getDesktop().browse(URI.create(url));
+                return;
+            }
+
+            String osName = System.getProperty("os.name", "").toLowerCase(Locale.ROOT);
+            ProcessBuilder browserProcess;
+            if (osName.contains("win")) {
+                browserProcess = new ProcessBuilder(
+                        "rundll32", "url.dll,FileProtocolHandler", url);
+            } else if (osName.contains("mac")) {
+                browserProcess = new ProcessBuilder("open", url);
+            } else {
+                browserProcess = new ProcessBuilder("xdg-open", url);
+            }
+            try {
+                browserProcess.start();
+            } catch (IOException error) {
+                throw new IOException("Браузер для открытия почтового сервиса недоступен.", error);
+            }
+        }
+    }
+
+    private static final class MailClientSettingsDialog {
+        private final JDialog dialog;
+        private final JComboBox<String> mailClient;
+        private final JComboBox<String> databaseStorage;
+        private final JCheckBox sendBySmtp;
+
+        private MailClientSettingsDialog(JDialog owner) {
+            dialog = new JDialog(owner, "Настройки почтового клиента", true);
+            dialog.setDefaultCloseOperation(JDialog.DISPOSE_ON_CLOSE);
+            dialog.setLayout(new BorderLayout(12, 12));
+            dialog.setSize(560, 360);
+            dialog.setLocationRelativeTo(owner);
+
+            mailClient = new JComboBox<>(SupportCenterDialog.MAIL_CLIENTS);
+            databaseStorage = new JComboBox<>();
+            sendBySmtp = new JCheckBox("Отправлять запросы через SMTP");
+
+            JPanel heading = new JPanel(new GridLayout(0, 1, 4, 4));
+            heading.setBorder(BorderFactory.createEmptyBorder(16, 16, 4, 16));
+            JLabel title = new JLabel("Настройки почтового клиента");
+            title.setFont(title.getFont().deriveFont(18.0f));
+            heading.add(title);
+            heading.add(new JLabel("Вы можете настроить отправку запросов, почтовый клиент и др."));
+            dialog.add(heading, BorderLayout.NORTH);
+            dialog.add(createForm(), BorderLayout.CENTER);
+            dialog.add(createButtons(), BorderLayout.SOUTH);
+            loadValues();
+        }
+
+        private static void showDialog(JDialog owner) {
+            new MailClientSettingsDialog(owner).dialog.setVisible(true);
+        }
+
+        private JPanel createForm() {
+            JPanel form = new JPanel(new GridLayout(0, 2, 10, 12));
+            form.setBorder(BorderFactory.createEmptyBorder(12, 16, 12, 16));
+            form.add(new JLabel("Почтовый клиент"));
+            form.add(mailClient);
+            form.add(new JLabel("База данных хранения запросов"));
+            form.add(databaseStorage);
+            form.add(new JLabel(""));
+            form.add(sendBySmtp);
+            return form;
+        }
+
+        private JPanel createButtons() {
+            JPanel buttons = new JPanel(new FlowLayout(FlowLayout.RIGHT));
+            buttons.setBorder(BorderFactory.createEmptyBorder(0, 12, 12, 12));
+            JButton accept = new JButton("Принять изменения");
+            accept.addActionListener(event -> saveValues());
+            JButton cancel = new JButton("Отмена");
+            cancel.addActionListener(event -> dialog.dispose());
+            buttons.add(accept);
+            buttons.add(cancel);
+            return buttons;
+        }
+
+        private void loadValues() {
+            MailClientSettings settings = MailClientSettings.load();
+            mailClient.setSelectedItem(settings.mailClient);
+
+            List<String> databaseNames = getStorageDatabaseNames();
+            for (String databaseName : databaseNames) {
+                databaseStorage.addItem(databaseName);
+            }
+            if (!settings.databaseStorage.isEmpty()
+                    && databaseNames.contains(settings.databaseStorage)) {
+                databaseStorage.setSelectedItem(settings.databaseStorage);
+            }
+            sendBySmtp.setSelected(settings.sendBySmtp);
+        }
+
+        private void saveValues() {
+            MailClientSettings settings = new MailClientSettings();
+            settings.mailClient = String.valueOf(mailClient.getSelectedItem());
+            settings.databaseStorage = databaseStorage.getSelectedItem() == null
+                    ? "" : String.valueOf(databaseStorage.getSelectedItem());
+            settings.sendBySmtp = sendBySmtp.isSelected();
+            try {
+                MailClientSettings.save(settings);
+                dialog.dispose();
+            } catch (IOException error) {
+                JOptionPane.showMessageDialog(dialog,
+                        "Не удалось сохранить настройки: " + error.getMessage(),
+                        "Ошибка сохранения", JOptionPane.ERROR_MESSAGE);
+            }
+        }
+
+        private static List<String> getStorageDatabaseNames() {
+            List<String> names = new ArrayList<>();
+            try {
+                DatabaseConnectionDialog.DatabaseSettings saved =
+                        DatabaseConnectionDialog.loadSavedSettings();
+                if (saved != null && !saved.connectionName.isBlank()
+                        && !names.contains(saved.connectionName)) {
+                    names.add(saved.connectionName);
+                }
+            } catch (IOException ignored) {
+            }
+
+            if (databaseConnection != null) {
+                try {
+                    String catalog = databaseConnection.getCatalog();
+                    if (catalog != null && !catalog.isBlank() && !names.contains(catalog)) {
+                        names.add(catalog);
+                    }
+                } catch (SQLException ignored) {
+                }
+            }
+            return names;
+        }
+    }
+
+    private static final class MailClientSettings {
+        private String mailClient = "Mail";
+        private String databaseStorage = "";
+        private boolean sendBySmtp;
+
+        private static MailClientSettings load() {
+            MailClientSettings settings = new MailClientSettings();
+            if (!Files.isRegularFile(SUPPORT_SETTINGS)) {
+                return settings;
+            }
+            Properties properties = new Properties();
+            try (InputStream input = Files.newInputStream(SUPPORT_SETTINGS)) {
+                properties.load(input);
+            } catch (IOException error) {
+                return settings;
+            }
+            settings.mailClient = properties.getProperty("mailClient", "Mail");
+            settings.databaseStorage = properties.getProperty("databaseStorage", "");
+            settings.sendBySmtp = Boolean.parseBoolean(properties.getProperty("sendBySmtp", "false"));
+            return settings;
+        }
+
+        private static void save(MailClientSettings settings) throws IOException {
+            Properties properties = new Properties();
+            properties.setProperty("mailClient", settings.mailClient);
+            properties.setProperty("databaseStorage", settings.databaseStorage);
+            properties.setProperty("sendBySmtp", Boolean.toString(settings.sendBySmtp));
+            Files.createDirectories(SUPPORT_SETTINGS.getParent());
+            try (OutputStream output = Files.newOutputStream(SUPPORT_SETTINGS)) {
+                properties.store(output, "JForge Compiler Studio support mail settings");
+            }
+        }
     }
 
     private static final class CompilerSettings {
